@@ -4,8 +4,8 @@ ROS 2 Jazzy workspace for the warehouse person-search project.
 
 ## Packages
 
-- `search`: C++ warehouse navigation, person location and tracking.
-- `detector`: Python person detection. This is Person A's package.
+- `search`: C++ warehouse navigation and person tracking.
+- `detector`: Python person detection, maintained by Person A.
 
 ## Build
 
@@ -18,22 +18,20 @@ colcon build --packages-select search detector --cmake-args -DPython3_EXECUTABLE
 source install/setup.bash
 ```
 
-The MRTP workspace is a separate dependency and should not be copied into this repository.
-
 ## First search-node test
 
-Start the warehouse simulation in one terminal:
+Start the simulation in one terminal:
 
 ```bash
-ros2 launch gazeboenvs tb4_warehouse.launch.py use_rviz:=True
+LIBGL_ALWAYS_SOFTWARE=1 ros2 launch gazeboenvs tb4_warehouse.launch.py use_rviz:=True
 ```
 
-In another WSL terminal, source the same ROS and MRTP workspaces, then source this project and run:
+In another WSL terminal, source ROS, MRTP, and the project workspace, then run:
 
 ```bash
 ros2 run search search_node --ros-args -p use_sim_time:=true
 ```
 
-The node prints the warehouse map size and the robot's starting position. It reads `/map` and accepts a map-frame pose from `/amcl` or `/amcl_pose`. If either is unavailable, it reports the missing data after 20 seconds and exits.
+The node reads `/map` and gets the robot starting position from the TF2 transform between `map` and `base_link`. It prints the map size and starting coordinates. If the map or transform is unavailable after 20 seconds, it prints an error and exits.
 
-This is the first setup check, not the complete search mission. The next step is waypoint navigation using MRTP's C++ `Navigator`. Person A's detector and mapper will be integrated after their topic interface is ready.
+This is a setup test, not the complete search mission. Next comes waypoint navigation using the MRTP C++ `Navigator`, followed by integration with Person A's detector.
