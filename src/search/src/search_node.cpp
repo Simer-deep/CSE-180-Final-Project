@@ -210,6 +210,12 @@ int main(int argc, char **argv)
         {
             for (const auto &marker : msg->markers)
             {
+                if (marker.action == visualization_msgs::msg::Marker::DELETEALL)
+                {
+                    people.clear();
+                    continue;
+                }
+
                 if (marker.ns != "person_track")
                     continue;
 
@@ -353,6 +359,7 @@ int main(int argc, char **argv)
     }
 
     Navigator navigator;
+    navigator.set_parameter(rclcpp::Parameter("use_sim_time", true));
 
     auto wait_for_task = [&](int timeout)
     {
