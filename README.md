@@ -1,35 +1,39 @@
-# CSE-180-Final-Project
+# CSE 180 Final Project
 
-This repository is a clean ROS 2 workspace for the CSE 180 final project.
+ROS 2 Jazzy workspace for the warehouse person-search project.
 
-## Prerequisites
+## Packages
 
-- Install ROS 2 for your platform and use the ROS distribution required by
-  your course or team.
-- Install `colcon` and the ROS 2 development tools for that distribution.
+- `search`: C++ warehouse navigation, person location and tracking.
+- `detector`: Python person detection. This is Person A's package.
 
-## Create a package
+## Build
 
-From the repository root, source your ROS 2 installation (replace `jazzy` with
-your installed distribution), then create a package inside `src/`. For example:
+From the project folder in WSL:
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-ros2 pkg create --build-type ament_cmake my_package --dependencies rclcpp
-```
-
-Add your project's packages and code under `src/`.
-
-## Build and run
-
-Build the workspace from the repository root:
-
-```bash
-colcon build --symlink-install
+source ~/MRTP/MRTP/install/setup.bash
+colcon build --packages-select search detector --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
 source install/setup.bash
 ```
 
-Build products are generated in `build/`, `install/`, and `log/`; they are
-machine- and environment-specific and are intentionally not committed. After
-cloning this repository, create your packages under `src/` and run the build
-commands above.
+The MRTP workspace is a separate dependency and should not be copied into this repository.
+
+## First search-node test
+
+Start the warehouse simulation in one terminal:
+
+```bash
+ros2 launch gazeboenvs tb4_warehouse.launch.py use_rviz:=True
+```
+
+In another WSL terminal, source the same ROS and MRTP workspaces, then source this project and run:
+
+```bash
+ros2 run search search_node --ros-args -p use_sim_time:=true
+```
+
+The node prints the warehouse map size and the robot's starting position. It reads `/map` and accepts a map-frame pose from `/amcl` or `/amcl_pose`. If either is unavailable, it reports the missing data after 20 seconds and exits.
+
+This is the first setup check, not the complete search mission. The next step is waypoint navigation using MRTP's C++ `Navigator`. Person A's detector and mapper will be integrated after their topic interface is ready.
