@@ -27,5 +27,6 @@ ament_target_dependencies(search_node
 )
 
 install(TARGETS search_node DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 
 ament_package()
