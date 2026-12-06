@@ -3,17 +3,27 @@ project(search)
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(nav2_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(navigation REQUIRED)
 
 add_executable(search_node src/search_node.cpp)
 
 ament_target_dependencies(search_node
   rclcpp
+  rclcpp_action
+  geometry_msgs
   nav_msgs
+  nav2_msgs
+  visualization_msgs
   tf2
   tf2_ros
+  navigation
 )
 
 install(TARGETS search_node DESTINATION lib/${PROJECT_NAME})
