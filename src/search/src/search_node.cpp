@@ -1,6 +1,9 @@
 #include <rclcpp/rclcpp.hpp>
-#include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <tf2_ros/buffer.h>
+#include <tf2_ros/transform_listener.h>
+#include <tf2/exceptions.h>
+#include <tf2/time.hpp>
 
 #include <chrono>
 #include <memory>
@@ -11,26 +14,11 @@ int main(int argc, char **argv)
     rclcpp::init(argc, argv);
 
     auto node = std::make_shared<rclcpp::Node>("search_node");
+    auto tf_buffer = std::make_shared<tf2_ros::Buffer>(node->get_clock());
+    tf2_ros::TransformListener tf_listener(*tf_buffer);
+
     bool have_map = false;
     bool have_pose = false;
-
-    auto read_pose = [&](geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg)
-    {
-        if (have_pose || msg->header.frame_id != "map")
-            return;
-
-        const auto &pose = msg->pose.pose;
-        RCLCPP_INFO(node->get_logger(),
-                    "Robot start: x=%.2f, y=%.2f",
-                    pose.position.x, pose.position.y);
-        have_pose = true;
-    };
-
-    auto amcl = node->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-        "/amcl", 10, read_pose);
-
-    auto amcl_pose = node->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-        "/amcl_pose", 10, read_pose);
 
     auto map = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
         "/map",
@@ -53,6 +41,22 @@ int main(int argc, char **argv)
     {
         rclcpp::spin_some(node);
 
+        if (!have_pose)
+        {
+            try
+            {
+                auto position = tf_buffer->lookupTransform("map", "base_link", tf2::TimePointZero);
+                RCLCPP_INFO(node->get_logger(),
+                            "Robot start: x=%.2f, y=%.2f",
+                            position.transform.translation.x,
+                            position.transform.translation.y);
+                have_pose = true;
+            }
+            catch (const tf2::TransformException &)
+            {
+            }
+        }
+
         if (std::chrono::steady_clock::now() - started > std::chrono::seconds(20))
             break;
 
@@ -63,7 +67,7 @@ int main(int argc, char **argv)
         RCLCPP_ERROR(node->get_logger(), "No map received on /map");
 
     if (!have_pose)
-        RCLCPP_ERROR(node->get_logger(), "No map-frame pose received on /amcl or /amcl_pose");
+        RCLCPP_ERROR(node->get_logger(), "No map-to-base_link transform received");
 
     bool ready = have_map && have_pose;
     if (ready)
