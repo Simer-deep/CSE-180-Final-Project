@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <map>
 #include <memory>
 #include <string>
@@ -107,7 +108,7 @@ int main(int argc, char **argv)
 
     std::map<int, PersonTrack> people;
     std::vector<std::pair<double, double>> waypoints;
-    std::size_t completed = 0;
+    std::vector<bool> visited;
     geometry_msgs::msg::Pose home;
     bool have_home = false;
 
@@ -154,9 +155,9 @@ int main(int argc, char **argv)
             point.scale.x = 0.35;
             point.scale.y = 0.35;
             point.scale.z = 0.35;
-            point.color.r = i < completed ? 0.1 : 0.2;
-            point.color.g = i < completed ? 0.9 : 0.6;
-            point.color.b = i < completed ? 0.2 : 1.0;
+            point.color.r = visited[i] ? 0.1 : 0.2;
+            point.color.g = visited[i] ? 0.9 : 0.6;
+            point.color.b = visited[i] ? 0.2 : 1.0;
             point.color.a = 0.85;
             output.markers.push_back(point);
         }
@@ -311,8 +312,16 @@ int main(int argc, char **argv)
         static_cast<std::size_t>(max_waypoints) < waypoints.size())
         waypoints.resize(max_waypoints);
 
+    visited.resize(waypoints.size(), false);
     RCLCPP_INFO(node->get_logger(), "Ready with %zu waypoints", waypoints.size());
     show_markers();
+
+    if (waypoints.empty())
+    {
+        RCLCPP_ERROR(node->get_logger(), "No safe waypoints available");
+        rclcpp::shutdown();
+        return 1;
+    }
 
     if (dry_run)
     {
@@ -398,7 +407,7 @@ int main(int argc, char **argv)
 
         last_x = x;
         last_y = y;
-        completed = i + 1;
+        visited[i] = true;
         show_markers();
 
         if (spin_at_waypoints)
