@@ -1,13 +1,63 @@
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <geometry_msgs/msg/pose.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav2_msgs/action/navigate_to_pose.hpp>
+#include <nav2_msgs/action/spin.hpp>
+#include <visualization_msgs/msg/marker_array.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 #include <tf2/exceptions.h>
 #include <tf2/time.hpp>
+#include <navigation/navigation.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <map>
 #include <memory>
+#include <string>
 #include <thread>
+#include <utility>
+#include <vector>
+
+struct PersonTrack
+{
+    double x;
+    double y;
+    int observations;
+};
+
+bool clearToVisit(const nav_msgs::msg::OccupancyGrid &map, double x, double y)
+{
+    double resolution = map.info.resolution;
+    int col = static_cast<int>(std::floor((x - map.info.origin.position.x) / resolution));
+    int row = static_cast<int>(std::floor((y - map.info.origin.position.y) / resolution));
+    int margin = static_cast<int>(std::ceil(0.35 / resolution));
+
+    for (int dy = -margin; dy <= margin; ++dy)
+    {
+        for (int dx = -margin; dx <= margin; ++dx)
+        {
+            if (dx * dx + dy * dy > margin * margin)
+                continue;
+
+            int cx = col + dx;
+            int cy = row + dy;
+
+            if (cx < 0 || cy < 0 ||
+                cx >= static_cast<int>(map.info.width) ||
+                cy >= static_cast<int>(map.info.height))
+                return false;
+
+            int cell = map.data[cy * map.info.width + cx];
+            if (cell < 0 || cell >= 50)
+                return false;
+        }
+    }
+
+    return true;
+}
 
 int main(int argc, char **argv)
 {
@@ -17,62 +67,385 @@ int main(int argc, char **argv)
     auto tf_buffer = std::make_shared<tf2_ros::Buffer>(node->get_clock());
     tf2_ros::TransformListener tf_listener(*tf_buffer);
 
-    bool have_map = false;
-    bool have_pose = false;
+    std::vector<double> default_route = {
+         0.0, -18.0,
+         0.0, -7.0,
+        -6.0, -4.0,
+        -6.0, -16.0,
+       -12.0, -19.0,
+       -12.0, -7.0,
+        -6.0,  3.0,
+        -6.0, 17.0,
+         0.0, 20.0,
+         0.0,  7.0,
+         9.0, 12.0,
+        12.0, 20.0,
+        12.0, 12.0,
+         9.0, -4.0,
+         9.0, -16.0,
+        13.0, -19.0,
+        13.0, -7.0
+    };
 
-    auto map = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
-        "/map",
-        rclcpp::QoS(1).reliable().transient_local(),
+    auto route = node->declare_parameter<std::vector<double>>("waypoints", default_route);
+    int max_waypoints = node->declare_parameter<int>("max_waypoints", 0);
+    int navigation_timeout = node->declare_parameter<int>("navigation_timeout", 120);
+    int spin_timeout = node->declare_parameter<int>("spin_timeout", 45);
+    bool dry_run = node->declare_parameter<bool>("dry_run", false);
+    bool spin_at_waypoints = node->declare_parameter<bool>("spin_at_waypoints", true);
+
+    nav_msgs::msg::OccupancyGrid::SharedPtr warehouse_map;
+    auto map_sub = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
+        "/map", rclcpp::QoS(1).reliable().transient_local(),
         [&](nav_msgs::msg::OccupancyGrid::SharedPtr msg)
         {
-            if (have_map)
-                return;
-
-            RCLCPP_INFO(node->get_logger(),
-                        "Warehouse map: %u x %u cells, %.3f meters per cell",
-                        msg->info.width, msg->info.height, msg->info.resolution);
-            have_map = true;
+            warehouse_map = msg;
         });
 
-    RCLCPP_INFO(node->get_logger(), "Waiting for the map and robot position");
+    auto marker_pub = node->create_publisher<visualization_msgs::msg::MarkerArray>(
+        "/search_markers", rclcpp::QoS(1).reliable().transient_local());
+
+    std::map<int, PersonTrack> people;
+    std::vector<std::pair<double, double>> waypoints;
+    std::size_t completed = 0;
+    geometry_msgs::msg::Pose home;
+    bool have_home = false;
+
+    auto show_markers = [&]()
+    {
+        visualization_msgs::msg::MarkerArray output;
+        visualization_msgs::msg::Marker clear;
+        clear.action = visualization_msgs::msg::Marker::DELETEALL;
+        output.markers.push_back(clear);
+
+        if (have_home)
+        {
+            visualization_msgs::msg::Marker start;
+            start.header.frame_id = "map";
+            start.header.stamp = node->now();
+            start.ns = "home";
+            start.id = 0;
+            start.type = visualization_msgs::msg::Marker::CYLINDER;
+            start.action = visualization_msgs::msg::Marker::ADD;
+            start.pose = home;
+            start.scale.x = 0.7;
+            start.scale.y = 0.7;
+            start.scale.z = 0.08;
+            start.color.r = 0.1;
+            start.color.g = 0.9;
+            start.color.b = 0.2;
+            start.color.a = 0.9;
+            output.markers.push_back(start);
+        }
+
+        for (std::size_t i = 0; i < waypoints.size(); ++i)
+        {
+            visualization_msgs::msg::Marker point;
+            point.header.frame_id = "map";
+            point.header.stamp = node->now();
+            point.ns = "waypoints";
+            point.id = static_cast<int>(i);
+            point.type = visualization_msgs::msg::Marker::SPHERE;
+            point.action = visualization_msgs::msg::Marker::ADD;
+            point.pose.position.x = waypoints[i].first;
+            point.pose.position.y = waypoints[i].second;
+            point.pose.position.z = 0.15;
+            point.pose.orientation.w = 1.0;
+            point.scale.x = 0.35;
+            point.scale.y = 0.35;
+            point.scale.z = 0.35;
+            point.color.r = i < completed ? 0.1 : 0.2;
+            point.color.g = i < completed ? 0.9 : 0.6;
+            point.color.b = i < completed ? 0.2 : 1.0;
+            point.color.a = 0.85;
+            output.markers.push_back(point);
+        }
+
+        for (const auto &entry : people)
+        {
+            if (entry.second.observations < 2)
+                continue;
+
+            visualization_msgs::msg::Marker point;
+            point.header.frame_id = "map";
+            point.header.stamp = node->now();
+            point.ns = "people";
+            point.id = entry.first;
+            point.type = visualization_msgs::msg::Marker::CYLINDER;
+            point.action = visualization_msgs::msg::Marker::ADD;
+            point.pose.position.x = entry.second.x;
+            point.pose.position.y = entry.second.y;
+            point.pose.position.z = 0.45;
+            point.pose.orientation.w = 1.0;
+            point.scale.x = 0.6;
+            point.scale.y = 0.6;
+            point.scale.z = 0.9;
+            point.color.r = 1.0;
+            point.color.g = 0.2;
+            point.color.b = 0.1;
+            point.color.a = 0.8;
+            output.markers.push_back(point);
+
+            visualization_msgs::msg::Marker label = point;
+            label.ns = "person_labels";
+            label.type = visualization_msgs::msg::Marker::TEXT_VIEW_FACING;
+            label.pose.position.z = 1.25;
+            label.scale.z = 0.45;
+            label.color.r = 1.0;
+            label.color.g = 1.0;
+            label.color.b = 1.0;
+            label.color.a = 1.0;
+            label.text = "Person " + std::to_string(entry.first) +
+                         " (" + std::to_string(entry.second.observations) + " sightings)";
+            output.markers.push_back(label);
+        }
+
+        marker_pub->publish(output);
+    };
+
+    auto track_sub = node->create_subscription<visualization_msgs::msg::MarkerArray>(
+        "/person_tracks", 10,
+        [&](visualization_msgs::msg::MarkerArray::SharedPtr msg)
+        {
+            for (const auto &marker : msg->markers)
+            {
+                if (marker.ns != "person_track")
+                    continue;
+
+                if (marker.action == visualization_msgs::msg::Marker::DELETE)
+                {
+                    people.erase(marker.id);
+                    continue;
+                }
+
+                if (marker.action != visualization_msgs::msg::Marker::ADD ||
+                    marker.header.frame_id != "map")
+                    continue;
+
+                int observations = 0;
+                try
+                {
+                    observations = std::stoi(marker.text);
+                }
+                catch (const std::exception &)
+                {
+                    continue;
+                }
+
+                people[marker.id] = {
+                    marker.pose.position.x,
+                    marker.pose.position.y,
+                    observations
+                };
+            }
+
+            show_markers();
+        });
+
+    RCLCPP_INFO(node->get_logger(), "Waiting for the warehouse map and robot position");
 
     auto started = std::chrono::steady_clock::now();
-    while (rclcpp::ok() && (!have_map || !have_pose))
+    while (rclcpp::ok() && (!warehouse_map || !have_home))
     {
         rclcpp::spin_some(node);
 
-        if (!have_pose)
+        if (!have_home)
         {
             try
             {
-                auto position = tf_buffer->lookupTransform("map", "base_link", tf2::TimePointZero);
-                RCLCPP_INFO(node->get_logger(),
-                            "Robot start: x=%.2f, y=%.2f",
-                            position.transform.translation.x,
-                            position.transform.translation.y);
-                have_pose = true;
+                auto transform = tf_buffer->lookupTransform(
+                    "map", "base_link", tf2::TimePointZero);
+                home.position.x = transform.transform.translation.x;
+                home.position.y = transform.transform.translation.y;
+                home.position.z = transform.transform.translation.z;
+                home.orientation = transform.transform.rotation;
+                have_home = true;
             }
             catch (const tf2::TransformException &)
             {
             }
         }
 
-        if (std::chrono::steady_clock::now() - started > std::chrono::seconds(20))
+        if (std::chrono::steady_clock::now() - started > std::chrono::seconds(30))
             break;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 
-    if (!have_map)
-        RCLCPP_ERROR(node->get_logger(), "No map received on /map");
+    if (!warehouse_map || !have_home)
+    {
+        RCLCPP_ERROR(node->get_logger(), "Map or robot position is unavailable");
+        rclcpp::shutdown();
+        return 1;
+    }
 
-    if (!have_pose)
-        RCLCPP_ERROR(node->get_logger(), "No map-to-base_link transform received");
+    RCLCPP_INFO(node->get_logger(), "Robot start: x=%.2f, y=%.2f",
+                home.position.x, home.position.y);
+    RCLCPP_INFO(node->get_logger(), "Map: %u x %u at %.3f m/cell",
+                warehouse_map->info.width, warehouse_map->info.height,
+                warehouse_map->info.resolution);
 
-    bool ready = have_map && have_pose;
-    if (ready)
-        RCLCPP_INFO(node->get_logger(), "Map and starting position received");
+    if (route.size() % 2 != 0)
+    {
+        RCLCPP_ERROR(node->get_logger(), "Waypoints must be x,y coordinate pairs");
+        rclcpp::shutdown();
+        return 1;
+    }
+
+    for (std::size_t i = 0; i < route.size(); i += 2)
+    {
+        double x = route[i];
+        double y = route[i + 1];
+
+        if (!clearToVisit(*warehouse_map, x, y))
+        {
+            RCLCPP_WARN(node->get_logger(),
+                        "Skipping blocked waypoint (%.2f, %.2f)", x, y);
+            continue;
+        }
+
+        waypoints.emplace_back(x, y);
+    }
+
+    if (max_waypoints > 0 &&
+        static_cast<std::size_t>(max_waypoints) < waypoints.size())
+        waypoints.resize(max_waypoints);
+
+    RCLCPP_INFO(node->get_logger(), "Ready with %zu waypoints", waypoints.size());
+    show_markers();
+
+    if (dry_run)
+    {
+        for (std::size_t i = 0; i < waypoints.size(); ++i)
+            RCLCPP_INFO(node->get_logger(), "Waypoint %zu: (%.2f, %.2f)",
+                        i + 1, waypoints[i].first, waypoints[i].second);
+
+        RCLCPP_INFO(node->get_logger(), "Dry run complete. Robot did not move.");
+        rclcpp::shutdown();
+        return 0;
+    }
+
+    auto move_client = rclcpp_action::create_client<nav2_msgs::action::NavigateToPose>(
+        node, "navigate_to_pose");
+
+    if (!move_client->wait_for_action_server(std::chrono::seconds(20)))
+    {
+        RCLCPP_ERROR(node->get_logger(), "Nav2 navigation is not available");
+        rclcpp::shutdown();
+        return 1;
+    }
+
+    auto spin_client = rclcpp_action::create_client<nav2_msgs::action::Spin>(node, "spin");
+    if (spin_at_waypoints &&
+        !spin_client->wait_for_action_server(std::chrono::seconds(10)))
+    {
+        RCLCPP_WARN(node->get_logger(), "Spin is unavailable; skipping rotations");
+        spin_at_waypoints = false;
+    }
+
+    Navigator navigator;
+
+    auto wait_for_task = [&](int timeout)
+    {
+        auto begun = std::chrono::steady_clock::now();
+
+        while (rclcpp::ok())
+        {
+            rclcpp::spin_some(node);
+
+            if (navigator.IsTaskComplete())
+                return navigator.GetResult() == rclcpp_action::ResultCode::SUCCEEDED;
+
+            if (std::chrono::steady_clock::now() - begun >
+                std::chrono::seconds(timeout))
+            {
+                navigator.CancelTask();
+                return false;
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+
+        navigator.CancelTask();
+        return false;
+    };
+
+    double last_x = home.position.x;
+    double last_y = home.position.y;
+    int failed = 0;
+
+    for (std::size_t i = 0; i < waypoints.size() && rclcpp::ok(); ++i)
+    {
+        double x = waypoints[i].first;
+        double y = waypoints[i].second;
+        double angle = std::atan2(y - last_y, x - last_x);
+
+        auto goal = std::make_shared<geometry_msgs::msg::Pose>();
+        goal->position.x = x;
+        goal->position.y = y;
+        goal->orientation.z = std::sin(angle / 2.0);
+        goal->orientation.w = std::cos(angle / 2.0);
+
+        RCLCPP_INFO(node->get_logger(), "Waypoint %zu/%zu: (%.2f, %.2f)",
+                    i + 1, waypoints.size(), x, y);
+
+        if (!navigator.GoToPose(goal) || !wait_for_task(navigation_timeout))
+        {
+            RCLCPP_WARN(node->get_logger(), "Could not reach waypoint %zu", i + 1);
+            ++failed;
+            continue;
+        }
+
+        last_x = x;
+        last_y = y;
+        completed = i + 1;
+        show_markers();
+
+        if (spin_at_waypoints)
+        {
+            for (int turn = 0; turn < 2; ++turn)
+            {
+                if (!navigator.Spin(3.14159) || !wait_for_task(spin_timeout))
+                {
+                    RCLCPP_WARN(node->get_logger(),
+                                "Rotation failed at waypoint %zu", i + 1);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (rclcpp::ok())
+    {
+        RCLCPP_INFO(node->get_logger(), "Returning to the starting position");
+
+        auto goal = std::make_shared<geometry_msgs::msg::Pose>(home);
+        if (!navigator.GoToPose(goal) || !wait_for_task(navigation_timeout))
+        {
+            RCLCPP_ERROR(node->get_logger(), "Could not return to the starting position");
+            ++failed;
+        }
+    }
+
+    rclcpp::spin_some(node);
+
+    int confirmed = 0;
+    for (const auto &entry : people)
+    {
+        if (entry.second.observations < 2)
+            continue;
+
+        RCLCPP_INFO(node->get_logger(),
+                    "Person %d: x=%.2f, y=%.2f, observations=%d",
+                    entry.first, entry.second.x, entry.second.y,
+                    entry.second.observations);
+        ++confirmed;
+    }
+
+    RCLCPP_INFO(node->get_logger(),
+                "Search finished. Confirmed people: %d. Navigation failures: %d",
+                confirmed, failed);
 
     rclcpp::shutdown();
-    return ready ? 0 : 1;
+    return failed == 0 ? 0 : 1;
 }
