@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-struct Track
+struct PersonTrack
 {
     int id;
     double x;
@@ -29,7 +29,7 @@ struct Track
     rclcpp::Time last_seen;
 };
 
-double depthAt(const sensor_msgs::msg::Image &image, int x, int y)
+double readDepth(const sensor_msgs::msg::Image &image, int x, int y)
 {
     if (x < 0 || y < 0 ||
         x >= static_cast<int>(image.width) ||
@@ -71,7 +71,7 @@ double depthAt(const sensor_msgs::msg::Image &image, int x, int y)
     return meters;
 }
 
-double personDepth(const sensor_msgs::msg::Image &image,
+double medianDepth(const sensor_msgs::msg::Image &image,
                    double cx, double cy, double width, double height,
                    double minimum, double maximum)
 {
@@ -85,7 +85,7 @@ double personDepth(const sensor_msgs::msg::Image &image,
     {
         for (int x = left; x <= right; x += 3)
         {
-            double meters = depthAt(image, x, y);
+            double meters = readDepth(image, x, y);
             if (std::isfinite(meters) && meters >= minimum && meters <= maximum)
                 samples.push_back(meters);
         }
@@ -102,7 +102,7 @@ int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
 
-    auto node = std::make_shared<rclcpp::Node>("person_mapper");
+    auto node = std::make_shared<rclcpp::Node>("depth_tracker");
     auto tf_buffer = std::make_shared<tf2_ros::Buffer>(node->get_clock());
     tf2_ros::TransformListener tf_listener(*tf_buffer);
 
@@ -119,10 +119,10 @@ int main(int argc, char **argv)
 
     sensor_msgs::msg::CameraInfo::SharedPtr camera_info;
     std::deque<sensor_msgs::msg::Image::SharedPtr> depth_images;
-    std::vector<Track> tracks;
-    int next_id = 1;
+    std::vector<PersonTrack> tracks;
+    int next_track_id = 1;
 
-    auto track_pub = node->create_publisher<visualization_msgs::msg::MarkerArray>(
+    auto tracks_pub = node->create_publisher<visualization_msgs::msg::MarkerArray>(
         "/person_tracks", rclcpp::QoS(1).reliable().transient_local());
 
     auto info_sub = node->create_subscription<sensor_msgs::msg::CameraInfo>(
@@ -151,16 +151,16 @@ int main(int argc, char **argv)
 
             rclcpp::Time time(msg->header.stamp);
             sensor_msgs::msg::Image::SharedPtr depth;
-            double smallest_gap = depth_tolerance;
+            double closest_gap = depth_tolerance;
 
             for (const auto &candidate : depth_images)
             {
                 double difference = std::abs(
                     (rclcpp::Time(candidate->header.stamp) - time).seconds());
 
-                if (difference <= smallest_gap)
+                if (difference <= closest_gap)
                 {
-                    smallest_gap = difference;
+                    closest_gap = difference;
                     depth = candidate;
                 }
             }
@@ -201,7 +201,7 @@ int main(int argc, char **argv)
                 if (width < 2 || height < 2 || fx <= 0 || fy <= 0)
                     continue;
 
-                double meters = personDepth(
+                double meters = medianDepth(
                     *depth, cx * scale_x, cy * scale_y,
                     width * scale_x, height * scale_y,
                     min_depth, max_depth);
@@ -243,7 +243,7 @@ int main(int argc, char **argv)
 
                     if (closest < 0)
                     {
-                        tracks.push_back({next_id++, x, y, 1, time});
+                        tracks.push_back({next_track_id++, x, y, 1, time});
                     }
                     else if (tracks[closest].last_seen != time)
                     {
@@ -283,7 +283,7 @@ int main(int argc, char **argv)
                 result.markers.push_back(marker);
             }
 
-            track_pub->publish(result);
+            tracks_pub->publish(result);
 
             int confirmed = 0;
             for (const auto &track : tracks)
@@ -296,7 +296,7 @@ int main(int argc, char **argv)
                             msg->detections.size(), tracks.size(), confirmed);
         });
 
-    RCLCPP_INFO(node->get_logger(), "Person mapper ready");
+    RCLCPP_INFO(node->get_logger(), "Depth tracker ready");
     rclcpp::spin(node);
     rclcpp::shutdown();
     return 0;

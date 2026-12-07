@@ -17,8 +17,8 @@ def generate_launch_description():
 
         Node(
             package='detector',
-            executable='person_detector',
-            name='person_detector',
+            executable='rgb_detector',
+            name='rgb_detector',
             output='screen',
             parameters=[{
                 'use_sim_time': True,
@@ -33,8 +33,8 @@ def generate_launch_description():
 
         Node(
             package='search',
-            executable='person_mapper',
-            name='person_mapper',
+            executable='depth_tracker',
+            name='depth_tracker',
             output='screen',
             parameters=[{
                 'use_sim_time': True,
@@ -49,8 +49,8 @@ def generate_launch_description():
 
         Node(
             package='search',
-            executable='search_node',
-            name='search_node',
+            executable='warehouse_route',
+            name='warehouse_route',
             output='screen',
             condition=IfCondition(run_search),
             parameters=[{

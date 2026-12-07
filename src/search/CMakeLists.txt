@@ -15,10 +15,10 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(navigation REQUIRED)
 
-add_executable(search_node src/search_node.cpp)
-add_executable(person_mapper src/person_mapper.cpp)
+add_executable(warehouse_route src/warehouse_route.cpp)
+add_executable(depth_tracker src/depth_tracker.cpp)
 
-ament_target_dependencies(search_node
+ament_target_dependencies(warehouse_route
   rclcpp
   rclcpp_action
   geometry_msgs
@@ -30,7 +30,7 @@ ament_target_dependencies(search_node
   navigation
 )
 
-ament_target_dependencies(person_mapper
+ament_target_dependencies(depth_tracker
   rclcpp
   geometry_msgs
   sensor_msgs
@@ -41,7 +41,7 @@ ament_target_dependencies(person_mapper
   tf2_geometry_msgs
 )
 
-install(TARGETS search_node person_mapper DESTINATION lib/${PROJECT_NAME})
+install(TARGETS warehouse_route depth_tracker DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 
 ament_package()

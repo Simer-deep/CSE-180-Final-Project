@@ -6,8 +6,8 @@ def generate_launch_description():
     return LaunchDescription([
         Node(
             package="search",
-            executable="search_node",
-            name="search_node",
+            executable="warehouse_route",
+            name="warehouse_route",
             output="screen",
             parameters=[{
                 "use_sim_time": True,

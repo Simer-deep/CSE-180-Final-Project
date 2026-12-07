@@ -1,15 +1,15 @@
 # CSE 180 Final Project
 
-ROS 2 Jazzy warehouse robot project with two student-readable parts: a person detector and mapper, plus a waypoint navigation mission.
+ROS 2 Jazzy warehouse robot project with two  parts: a person detector and mapper, plus a waypoint navigation mission.
 
 ## What each part does
 
-**Person A**
+**Detection**
 - Python YOLOv8 nano detector: reads the robot's RGB camera and publishes only person bounding boxes on `/person_detections`.
 - C++ depth mapper: matches the RGB timestamp to a nearby depth image, reads the middle of the detected person, uses the camera intrinsics to calculate a 3D point, and converts it to the warehouse map frame with TF2.
 - Merges detections within 0.6 m, counts observations, and publishes map tracks on `/person_tracks`.
 
-**Person B**
+**Navigation**
 - C++ search node reads `/map` and finds the robot start pose from TF2.
 - Visits warehouse waypoints using MRTP's `Navigator`, spins at stops, and attempts to return home.
 - Publishes the home position, waypoints, and confirmed person tracks on `/search_markers`.
@@ -37,7 +37,7 @@ The RGB-D camera is configured as 320 × 240 pixels at 10 Hz. Detection defaults
 
 ROS 2 Jazzy and the MRTP workspace must already be installed and built.
 
-The C++ mapper needs the ROS packages `vision_msgs`, `sensor_msgs`, `tf2_geometry_msgs`, and `visualization_msgs`. The detector needs `python3-opencv`, `cv_bridge`, and a Python environment that can import `ultralytics`.
+The C++ depth tracker needs the ROS packages `vision_msgs`, `sensor_msgs`, `tf2_geometry_msgs`, and `visualization_msgs`. The detector needs `python3-opencv`, `cv_bridge`, and a Python environment that can import `ultralytics`.
 
 Check for the Python model package:
 
@@ -81,22 +81,22 @@ LIBGL_ALWAYS_SOFTWARE=1 ros2 launch gazeboenvs tb4_warehouse.launch.py use_rviz:
 
 The software rendering setting was needed for RViz and Gazebo to open correctly in the development WSL setup.
 
-**Terminal 2:** start just Person A's detector and mapper, without moving the robot:
+**Terminal 2:** start just Detection's detector and mapper, without moving the robot:
 
 ```bash
 cd /mnt/c/Users/PC/CSE-180-Final-Project
 source /opt/ros/jazzy/setup.bash
 source ~/MRTP/MRTP/install/setup.bash
 source install/setup.bash
-ros2 launch search full_demo.launch.py
+ros2 launch search warehouse.launch.py
 ```
 
 Watch the detector output for detected people and the mapper for confirmed tracks. In RViz add a **MarkerArray** display for `/person_tracks`. You can view the annotated RGB feed using the **Image** display on `/person_detector/image`.
 
-**After verifying Person A independently**, stop the second terminal with Ctrl+C, then run both parts together:
+**After verifying Detection independently**, stop the second terminal with Ctrl+C, then run both parts together:
 
 ```bash
-ros2 launch search full_demo.launch.py run_search:=true
+ros2 launch search warehouse.launch.py run_search:=true
 ```
 
 In RViz add another **MarkerArray** display for `/search_markers` to see the start marker, waypoint route, and confirmed people.
@@ -104,19 +104,19 @@ In RViz add another **MarkerArray** display for `/search_markers` to see the sta
 For a navigation-only test without the detector:
 
 ```bash
-ros2 launch search search.launch.py
+ros2 launch search route.launch.py
 ```
 
 For the shortest movement test:
 
 ```bash
-ros2 run search search_node --ros-args -p use_sim_time:=true -p max_waypoints:=2
+ros2 run search warehouse_route --ros-args -p use_sim_time:=true -p max_waypoints:=2
 ```
 
 For a no-motion waypoint check:
 
 ```bash
-ros2 run search search_node --ros-args -p use_sim_time:=true -p dry_run:=true
+ros2 run search warehouse_route --ros-args -p use_sim_time:=true -p dry_run:=true
 ```
 
 ## How detections connect to the navigation node
@@ -131,7 +131,7 @@ camera_z = depth
 
 and uses the camera's optical TF frame to transform the point to `map` at the image timestamp.
 
-The mapper publishes a MarkerArray on `/person_tracks`. Each track has a stable ID, namespace `person_track`, `map` coordinates in its pose, and the observation count stored in `marker.text`. Person B's existing `search_node` reads that exact interface.
+The mapper publishes a MarkerArray on `/person_tracks`. Each track has a stable ID, namespace `person_track`, `map` coordinates in its pose, and the observation count stored in `marker.text`. Navigation's existing `warehouse_route` reads that exact interface.
 
 ## Parameters
 
@@ -153,4 +153,4 @@ The default navigation waypoints are preliminary and should be validated in Gaze
 - Demonstrate navigation, rotations, and return home.
 - Capture an annotated route image and document one failure/limitation for the shared report.
 
-**Current validation:** Person B's search package compiled and successfully navigated two waypoints with zero reported navigation failures. Person A's new detector and C++ mapper have been committed but still need dependency installation, a build, and a live RGB-D test. Do not claim the entire perception pipeline is verified until those tests pass.
+**Current validation:** Navigation's search package compiled and successfully navigated two waypoints with zero reported navigation failures. Detection's new detector and C++ mapper have been committed but still need dependency installation, a build, and a live RGB-D test. Do not claim the entire perception pipeline is verified until those tests pass.

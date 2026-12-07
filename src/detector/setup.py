@@ -19,7 +19,7 @@ setup(
     license='Apache-2.0',
     entry_points={
         'console_scripts': [
-            'person_detector = detector.person_detector:main',
+            'rgb_detector = detector.rgb_detector:main',
         ],
     },
 )

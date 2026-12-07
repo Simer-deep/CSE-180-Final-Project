@@ -22,14 +22,14 @@
 #include <utility>
 #include <vector>
 
-struct PersonTrack
+struct SeenPerson
 {
     double x;
     double y;
     int observations;
 };
 
-bool clearToVisit(const nav_msgs::msg::OccupancyGrid &map, double x, double y)
+bool isClearWaypoint(const nav_msgs::msg::OccupancyGrid &map, double x, double y)
 {
     double resolution = map.info.resolution;
     int col = static_cast<int>(std::floor((x - map.info.origin.position.x) / resolution));
@@ -64,7 +64,7 @@ int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
 
-    auto node = std::make_shared<rclcpp::Node>("search_node");
+    auto node = std::make_shared<rclcpp::Node>("warehouse_route");
     auto tf_buffer = std::make_shared<tf2_ros::Buffer>(node->get_clock());
     tf2_ros::TransformListener tf_listener(*tf_buffer);
 
@@ -106,13 +106,13 @@ int main(int argc, char **argv)
     auto marker_pub = node->create_publisher<visualization_msgs::msg::MarkerArray>(
         "/search_markers", rclcpp::QoS(1).reliable().transient_local());
 
-    std::map<int, PersonTrack> people;
+    std::map<int, SeenPerson> people;
     std::vector<std::pair<double, double>> waypoints;
     std::vector<bool> visited;
     geometry_msgs::msg::Pose home;
     bool have_home = false;
 
-    auto show_markers = [&]()
+    auto publish_markers = [&]()
     {
         visualization_msgs::msg::MarkerArray output;
         visualization_msgs::msg::Marker clear;
@@ -246,7 +246,7 @@ int main(int argc, char **argv)
                 };
             }
 
-            show_markers();
+            publish_markers();
         });
 
     RCLCPP_INFO(node->get_logger(), "Waiting for the warehouse map and robot position");
@@ -304,7 +304,7 @@ int main(int argc, char **argv)
         double x = route[i];
         double y = route[i + 1];
 
-        if (!clearToVisit(*warehouse_map, x, y))
+        if (!isClearWaypoint(*warehouse_map, x, y))
         {
             RCLCPP_WARN(node->get_logger(),
                         "Skipping blocked waypoint (%.2f, %.2f)", x, y);
@@ -320,7 +320,7 @@ int main(int argc, char **argv)
 
     visited.resize(waypoints.size(), false);
     RCLCPP_INFO(node->get_logger(), "Ready with %zu waypoints", waypoints.size());
-    show_markers();
+    publish_markers();
 
     if (waypoints.empty())
     {
@@ -415,7 +415,7 @@ int main(int argc, char **argv)
         last_x = x;
         last_y = y;
         visited[i] = true;
-        show_markers();
+        publish_markers();
 
         if (spin_at_waypoints)
         {
