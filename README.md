@@ -4,46 +4,74 @@ The robot searches the warehouse using MRTP Navigator, YOLOv8n and its RGB-D cam
 
 ## Setup
 
-Requires ROS 2 Jazzy, the course MRTP workspace, and the Python dependencies listed in `dependencies.txt`. The detector also needs `yolov8n.pt`.
+Use Ubuntu 24.04 (native Linux or WSL2), ROS 2 Jazzy, Gazebo Harmonic, and the course-provided MRTP workspace. Build MRTP first according to the course instructions. The examples below assume MRTP is installed at `~/MRTP/MRTP/install/setup.bash`; substitute your own path if different. All commands below run in Bash, not Windows PowerShell.
 
-If the project is a separate workspace, source MRTP before building it. In the course Docker container, work from `/MRTP/MRTP`.
+Clone into a separate workspace:
 
 ```bash
+git clone https://github.com/Simer-deep/CSE-180-Final-Project.git
+cd CSE-180-Final-Project
 source /opt/ros/jazzy/setup.bash
-colcon build --packages-select detector search
-source install/setup.bash
+source ~/MRTP/MRTP/install/setup.bash
 ```
+
+Install missing ROS and system dependencies using `dependencies.txt`. If rosdep is initialized and updated:
+
+```bash
+rosdep install --from-paths src --ignore-src --rosdistro jazzy --skip-keys navigation -y
+sudo apt install python3-venv python3-pip
+```
+
+Build with the ROS system interpreter before activating a virtual environment:
+
+```bash
+colcon build --packages-select detector search --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+```
+
+Create the detector environment once:
+
+```bash
+/usr/bin/python3 -m venv --system-site-packages "$HOME/robot-venv"
+source "$HOME/robot-venv/bin/activate"
+python -m pip install -r requirements.txt
+export PYTHONPATH="$VIRTUAL_ENV/lib/python3.12/site-packages:${PYTHONPATH:-}"
+/usr/bin/python3 -c 'import rclpy, cv2, numpy, torch, torchvision; from cv_bridge import CvBridge; from ultralytics import YOLO; YOLO("models/yolov8n.pt"); print("Detector imports and model load passed")'
+```
+
+The requirements file records the eight package versions used in our local runs, including CPU PyTorch wheels and NumPy 1.26 for ROS cv_bridge compatibility. It is not a complete transitive dependency lock. If the exact CPU wheels are unavailable from the package indexes, obtain the tested Python 3.12 Linux wheels from the team and install using `python -m pip install --find-links /path/to/wheels -r requirements.txt`. Fresh-machine installation still needs verification. The actual YOLOv8n weights are included in the repository at `models/yolov8n.pt`; no separate model download is needed.
 
 ## Run
 
-From the course workspace, start Gazebo, Nav2 and RViz in the first terminal:
+In the first Bash terminal, from the project directory:
 
 ```bash
-source install/setup.bash
+source /opt/ros/jazzy/setup.bash
+source ~/MRTP/MRTP/install/setup.bash
 ros2 launch gazeboenvs tb4_warehouse.launch.py use_rviz:=True
 ```
 
-For the practice world, copy `pilot_world.sdf` into the workspace next to `build`, `install` and `log`, then run:
+For WSL graphics issues, prefix the launch command with `QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1`. The default launch loads the warehouse map automatically.
+
+For a course-provided practice world, copy `pilot_world.sdf` to the project root and use this launch instead:
 
 ```bash
 ros2 launch gazeboenvs tb4_warehouse.launch.py world:="$PWD/pilot_world.sdf" use_rviz:=True
 ```
 
-On demo day, use `demo_world.sdf` in the same way:
+On demo day, use `demo_world.sdf` in the same way. Stop the old simulator before launching a different world. Changing worlds does not require rebuilding.
+
+Once Gazebo and Nav2 are ready, open a second Bash terminal in the project directory:
 
 ```bash
-ros2 launch gazeboenvs tb4_warehouse.launch.py world:="$PWD/demo_world.sdf" use_rviz:=True
-```
-
-Changing worlds does not require rebuilding. Stop the old simulator before launching a different world.
-
-In a second terminal, source ROS, MRTP (if separate) and the project workspace. Activate the detector's Python environment if one is used. On WSL, if ROS uses the system Python executable, also run `export PYTHONPATH="$VIRTUAL_ENV/lib/python3.12/site-packages:${PYTHONPATH:-}"` after activating the environment. From the project workspace run:
-
-```bash
+source /opt/ros/jazzy/setup.bash
+source ~/MRTP/MRTP/install/setup.bash
+source install/setup.bash
+source "$HOME/robot-venv/bin/activate"
+export PYTHONPATH="$VIRTUAL_ENV/lib/python3.12/site-packages:${PYTHONPATH:-}"
 ros2 launch search warehouse.launch.py model:="$PWD/models/yolov8n.pt" run_search:=true
 ```
 
-Use an absolute model path if the weights are stored elsewhere. The launch starts the Python detector and C++ search node with simulation time enabled. The search waits for synchronized camera and detector messages before moving. When the search exits, the launch stops the detector automatically; Gazebo and RViz remain open.
+The launch starts the Python detector and C++ search node with simulation time enabled. The search waits for synchronized camera and detector messages before moving. When the search exits, the launch stops the detector automatically; Gazebo and RViz remain open.
 
 ## RViz
 
@@ -85,9 +113,9 @@ To test detection alone, use `run_search:=false` in the project launch. Stop tha
 From the project workspace, with the detector environment active, run:
 
 ```bash
-bash scripts/prepare_submission.sh /absolute/path/to/yolov8n.pt
+bash scripts/prepare_submission.sh "$PWD/models/yolov8n.pt"
 ```
 
-This copies the weights to `models/yolov8n.pt` and records Python and apt packages in `installed_dependencies.txt`. Include both files, `dependencies.txt`, your workspace source, and the separate report in the submission ZIP. Upload the ZIP to Canvas before the demo (at least one day ahead if possible). Do not submit a Docker image.
+This copies the weights to `models/yolov8n.pt` and records Python and apt packages in `installed_dependencies.txt`. Include both files, `requirements.txt`, `dependencies.txt`, your complete workspace source (including the course packages if submitting the combined workspace), and the separate report in the submission ZIP. Upload the ZIP to Canvas before the demo (at least one day ahead if possible). Do not submit a Docker image.
 
 Build and test the practice world before the demo. Bring the laptop with the code already built and arrive at least 10 minutes before your slot.
