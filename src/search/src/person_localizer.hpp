@@ -1,16 +1,21 @@
 #pragma once
 
 #include <rclcpp/rclcpp.hpp>
+#include <rclcpp/executors/single_threaded_executor.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <vision_msgs/msg/detection2_d_array.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 #include <geometry_msgs/msg/point_stamped.hpp>
+#include <geometry_msgs/msg/transform_stamped.hpp>
 #include <tf2_ros/buffer.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <tf2/exceptions.h>
 
 #include <algorithm>
+#include <chrono>
+#include <mutex>
+#include <thread>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -113,6 +118,14 @@ public:
         depth_tolerance_ = node_->declare_parameter<double>("depth_tolerance", 0.15);
         merge_distance_ = node_->declare_parameter<double>("merge_distance", 0.6);
 
+        // The mission's Navigator may block while polling an action. Process
+        // sensor callbacks continuously in their own callback group/executor,
+        // rather than depending on the mission loop calling spin_some().
+        sensor_group_ = node_->create_callback_group(
+            rclcpp::CallbackGroupType::MutuallyExclusive, false);
+        rclcpp::SubscriptionOptions options;
+        options.callback_group = sensor_group_;
+
         tracks_pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>(
             "/person_tracks", rclcpp::QoS(1).reliable().transient_local());
 
@@ -123,61 +136,159 @@ public:
                 if (msg->width > 0 && msg->height > 0 &&
                     msg->k[0] > 0 && msg->k[4] > 0)
                     camera_info_ = msg;
-            });
+                processPending();
+            }, options);
 
         depth_sub_ = node_->create_subscription<sensor_msgs::msg::Image>(
-            depth_topic, rclcpp::SensorDataQoS(),
+            depth_topic, rclcpp::SensorDataQoS().keep_last(30),
             [this](sensor_msgs::msg::Image::SharedPtr msg)
             {
-                depth_images_.push_back(msg);
-                while (depth_images_.size() > 60)
+                depth_images_.push_back(std::move(msg));
+                // Keep enough history for detector inference latency without
+                // allowing the depth-image memory usage to grow indefinitely.
+                while (depth_images_.size() > 120)
                     depth_images_.pop_front();
-            });
+                processPending();
+            }, options);
 
         detections_sub_ = node_->create_subscription<vision_msgs::msg::Detection2DArray>(
             detections_topic, 10,
             [this](vision_msgs::msg::Detection2DArray::SharedPtr msg)
             {
-                processDetections(*msg);
-            });
+                if (!msg->detections.empty())
+                {
+                    pending_.push_back({std::move(msg), std::chrono::steady_clock::now()});
+                    while (pending_.size() > 32)
+                        pending_.pop_front();
+                }
+                processPending();
+            }, options);
+
+        // A timer also retries when TF becomes available just after the frame.
+        retry_timer_ = node_->create_wall_timer(
+            std::chrono::milliseconds(50), [this]() { processPending(); },
+            sensor_group_);
+        sensor_executor_.add_callback_group(sensor_group_,
+                                            node_->get_node_base_interface());
+        worker_ = std::thread([this]() { sensor_executor_.spin(); });
 
         RCLCPP_INFO(node_->get_logger(),
-                    "Person localizer ready: merge distance %.2f m", merge_distance_);
+                    "Person localizer ready: merge distance %.2f m; independent sensor executor",
+                    merge_distance_);
+    }
+
+    ~PersonLocalizer()
+    {
+        stop();
+    }
+
+    void stop()
+    {
+        if (worker_.joinable())
+        {
+            sensor_executor_.cancel();
+            worker_.join();
+        }
+    }
+
+    std::vector<PersonTrack> snapshot() const
+    {
+        std::lock_guard<std::mutex> guard(tracks_mutex_);
+        return tracks_;
     }
 
 private:
-    void processDetections(const vision_msgs::msg::Detection2DArray &msg)
+    struct PendingDetection
     {
-        if (!camera_info_ || depth_images_.empty())
-            return;
+        vision_msgs::msg::Detection2DArray::SharedPtr msg;
+        std::chrono::steady_clock::time_point arrival;
+    };
 
-        rclcpp::Time time(msg.header.stamp);
-        sensor_msgs::msg::Image::SharedPtr depth;
-        double closest_gap = depth_tolerance_;
-
-        for (const auto &candidate : depth_images_)
+    void processPending()
+    {
+        // This function and all sensor callbacks share a mutually exclusive
+        // callback group. Never substitute the latest depth or TF for an older
+        // detection just to make a match.
+        while (!pending_.empty())
         {
-            double gap = std::abs((rclcpp::Time(candidate->header.stamp) - time).seconds());
-            if (gap <= closest_gap)
+            auto &pending = pending_.front();
+            const auto &msg = *pending.msg;
+            rclcpp::Time time(msg.header.stamp);
+            auto age = std::chrono::steady_clock::now() - pending.arrival;
+
+            sensor_msgs::msg::Image::SharedPtr depth;
+            double nearest_gap = std::numeric_limits<double>::infinity();
+            bool have_depth_at_or_after_stamp = false;
+            for (const auto &candidate : depth_images_)
             {
-                closest_gap = gap;
-                depth = candidate;
+                double offset = (rclcpp::Time(candidate->header.stamp) - time).seconds();
+                if (offset >= 0.0)
+                    have_depth_at_or_after_stamp = true;
+                double gap = std::abs(offset);
+                if (gap < nearest_gap)
+                {
+                    nearest_gap = gap;
+                    depth = candidate;
+                }
             }
-        }
 
-        if (!depth)
-        {
-            RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
-                                 "Waiting for depth images matching RGB timestamps");
-            return;
+            // Wait for the neighboring depth frame if it may still arrive.
+            bool paired = camera_info_ && depth && nearest_gap <= depth_tolerance_ &&
+                (have_depth_at_or_after_stamp || nearest_gap < 0.005 ||
+                 age > std::chrono::milliseconds(200));
+
+            bool processed = false;
+            std::string tf_error;
+            if (paired)
+            {
+                try
+                {
+                    auto transform = tf_buffer_->lookupTransform(
+                        "map", depth->header.frame_id, time,
+                        rclcpp::Duration::from_seconds(0.0));
+                    processDetections(msg, *depth, transform);
+                    processed = true;
+                }
+                catch (const tf2::TransformException &error)
+                {
+                    tf_error = error.what();
+                }
+            }
+
+            if (processed)
+            {
+                pending_.pop_front();
+                continue;
+            }
+
+            if (age < std::chrono::seconds(3))
+                break;
+
+            if (paired)
+                RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
+                    "Dropped detection: timestamped camera-to-map TF unavailable: %s",
+                    tf_error.c_str());
+            else
+                RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
+                    "Dropped detection: no synchronized RGB/depth pair (nearest gap %.3f s, cached depth frames %zu)",
+                    nearest_gap, depth_images_.size());
+            pending_.pop_front();
         }
+    }
+
+    void processDetections(const vision_msgs::msg::Detection2DArray &msg,
+                           const sensor_msgs::msg::Image &depth,
+                           const geometry_msgs::msg::TransformStamped &transform)
+    {
+        rclcpp::Time time(msg.header.stamp);
+        std::lock_guard<std::mutex> guard(tracks_mutex_);
 
         double fx = camera_info_->k[0];
         double fy = camera_info_->k[4];
         double px = camera_info_->k[2];
         double py = camera_info_->k[5];
-        double sx = static_cast<double>(depth->width) / camera_info_->width;
-        double sy = static_cast<double>(depth->height) / camera_info_->height;
+        double sx = static_cast<double>(depth.width) / camera_info_->width;
+        double sy = static_cast<double>(depth.height) / camera_info_->height;
 
         for (const auto &detection : msg.detections)
         {
@@ -198,33 +309,22 @@ private:
             if (width < 2 || height < 2 || fx <= 0 || fy <= 0)
                 continue;
 
-            double d = medianDepth(*depth, u * sx, v * sy, width * sx, height * sy,
+            double d = medianDepth(depth, u * sx, v * sy, width * sx, height * sy,
                                    min_depth_, max_depth_);
             if (d == 0.0)
                 continue;
 
             geometry_msgs::msg::PointStamped optical_point;
-            optical_point.header = depth->header;
+            optical_point.header = depth.header;
             optical_point.header.stamp = msg.header.stamp;
             optical_point.point.x = (u - px) * d / fx;
             optical_point.point.y = (v - py) * d / fy;
             optical_point.point.z = d;
 
-            try
-            {
-                auto transform = tf_buffer_->lookupTransform(
-                    "map", optical_point.header.frame_id, time,
-                    rclcpp::Duration::from_seconds(0.05));
-                geometry_msgs::msg::PointStamped map_point;
-                tf2::doTransform(optical_point, map_point, transform);
-
+            geometry_msgs::msg::PointStamped map_point;
+            tf2::doTransform(optical_point, map_point, transform);
+            if (std::isfinite(map_point.point.x) && std::isfinite(map_point.point.y))
                 addObservation(map_point.point.x, map_point.point.y, time);
-            }
-            catch (const tf2::TransformException &error)
-            {
-                RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 5000,
-                                     "Waiting for camera-to-map TF: %s", error.what());
-            }
         }
 
         publish(msg.header.stamp);
@@ -298,11 +398,17 @@ private:
         visualization_msgs::msg::MarkerArray output;
         // Clear stale visual markers if the tracker starts fresh.
         visualization_msgs::msg::Marker clear;
+        clear.header.frame_id = "map";
+        clear.header.stamp = stamp;
         clear.action = visualization_msgs::msg::Marker::DELETEALL;
         output.markers.push_back(clear);
 
         for (const auto &track : tracks_)
         {
+            // A single observation is not a confirmed person.
+            if (track.count < 2)
+                continue;
+
             visualization_msgs::msg::Marker marker;
             marker.header.frame_id = "map";
             marker.header.stamp = stamp;
@@ -328,12 +434,19 @@ private:
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
     sensor_msgs::msg::CameraInfo::SharedPtr camera_info_;
     std::deque<sensor_msgs::msg::Image::SharedPtr> depth_images_;
+    std::deque<PendingDetection> pending_;
+    mutable std::mutex tracks_mutex_;
     std::vector<PersonTrack> tracks_;
     int next_track_id_ = 1;
     double min_depth_ = 0.4;
     double max_depth_ = 8.0;
     double depth_tolerance_ = 0.15;
     double merge_distance_ = 0.6;
+
+    rclcpp::CallbackGroup::SharedPtr sensor_group_;
+    rclcpp::TimerBase::SharedPtr retry_timer_;
+    rclcpp::executors::SingleThreadedExecutor sensor_executor_;
+    std::thread worker_;
 
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr tracks_pub_;
     rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
