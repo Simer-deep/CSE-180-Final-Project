@@ -1,6 +1,6 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
-from launch.conditions import IfCondition
+from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -36,6 +36,7 @@ def generate_launch_description():
             executable='depth_tracker',
             name='depth_tracker',
             output='screen',
+            condition=UnlessCondition(run_search),
             parameters=[{
                 'use_sim_time': True,
                 'depth_topic': '/rgbd_camera/depth_image',
@@ -43,7 +44,7 @@ def generate_launch_description():
                 'detections_topic': '/person_detections',
                 'min_depth': 0.4,
                 'max_depth': 8.0,
-                'merge_distance': 0.9
+                'merge_distance': 0.6
             }]
         ),
 
@@ -58,7 +59,9 @@ def generate_launch_description():
                 'max_waypoints': 0,
                 'spin_at_waypoints': True,
                 'navigation_timeout': 600,
-                'spin_timeout': 45
+                'spin_timeout': 45,
+                'integrated_tracking': True,
+                'merge_distance': 0.6
             }]
         )
     ])
