@@ -27,14 +27,7 @@
 #include <vector>
 #include <string>
 
-struct PersonTrack
-{
-    int id;
-    double x;
-    double y;
-    int count;
-    rclcpp::Time last_seen;
-};
+#include "person_tracks.hpp"
 
 inline double readDepth(const sensor_msgs::msg::Image &image, int x, int y)
 {
@@ -292,6 +285,8 @@ private:
     {
         rclcpp::Time time(msg.header.stamp);
         std::lock_guard<std::mutex> guard(tracks_mutex_);
+        if (!acceptTrackFrame(time.nanoseconds(), last_processed_stamp_))
+            return;
 
         double fx = camera_info_->k[0];
         double fy = camera_info_->k[4];
@@ -334,9 +329,11 @@ private:
             geometry_msgs::msg::PointStamped map_point;
             tf2::doTransform(optical_point, map_point, transform);
             if (std::isfinite(map_point.point.x) && std::isfinite(map_point.point.y))
-                addObservation(map_point.point.x, map_point.point.y, time);
+                addTrackObservation(tracks_, next_track_id_, merge_distance_,
+                                    map_point.point.x, map_point.point.y, time.nanoseconds());
         }
 
+        mergeCloseTracks(tracks_, merge_distance_);
         publish(msg.header.stamp);
         if (!msg.detections.empty())
         {
@@ -348,39 +345,6 @@ private:
                         "Detections: %zu, tracked: %zu, confirmed: %d",
                         msg.detections.size(), tracks_.size(), confirmed);
         }
-    }
-
-    void addObservation(double x, double y, const rclcpp::Time &time)
-    {
-        int closest = -1;
-        double nearest = merge_distance_;
-
-        for (std::size_t i = 0; i < tracks_.size(); ++i)
-        {
-            const auto &track = tracks_[i];
-            if (track.last_seen == time)
-                continue;
-
-            double dist = std::hypot(x - track.x, y - track.y);
-            if (dist <= merge_distance_ && (closest < 0 || dist < nearest))
-            {
-                nearest = dist;
-                closest = static_cast<int>(i);
-            }
-        }
-
-        if (closest < 0)
-        {
-            tracks_.push_back({next_track_id_++, x, y, 1, time});
-            return;
-        }
-
-        auto &track = tracks_[closest];
-        double weight = 1.0 / std::min(track.count + 1, 20);
-        track.x += weight * (x - track.x);
-        track.y += weight * (y - track.y);
-        ++track.count;
-        track.last_seen = time;
     }
 
     void publish(const builtin_interfaces::msg::Time &stamp)
@@ -427,6 +391,7 @@ private:
     std::vector<PersonTrack> tracks_;
     std::atomic<bool> ready_{false};
     int next_track_id_ = 1;
+    std::int64_t last_processed_stamp_ = std::numeric_limits<std::int64_t>::min();
     double min_depth_ = 0.4;
     double max_depth_ = 8.0;
     double depth_tolerance_ = 0.15;
