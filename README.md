@@ -70,7 +70,13 @@ For a course-provided practice world, copy `pilot_world.sdf` to the project root
 ros2 launch gazeboenvs tb4_warehouse.launch.py world:="$PWD/pilot_world.sdf" use_rviz:=True
 ```
 
-On demo day, use `demo_world.sdf` in the same way. Stop the old simulator before launching a different world. Changing worlds does not require rebuilding.
+For the Lab-04L demo world included in this repository, use:
+
+```bash
+ros2 launch gazeboenvs tb4_warehouse.launch.py world:="$PWD/demo_world_Lab-04L.sdf" use_rviz:=True
+```
+
+Stop the old simulator before launching a different world. Changing worlds does not require rebuilding.
 
 Once Gazebo and Nav2 are ready, open a second Bash terminal in the project directory:
 

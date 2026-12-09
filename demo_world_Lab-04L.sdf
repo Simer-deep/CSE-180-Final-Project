@@ -239,34 +239,50 @@
       <pose>-12.7 6.5 0 0 0 0</pose>
     </include>
 
+    <!-- CSE 180 demo-day world (D68): 4 people and 2 extra chairs at new positions -->
+
     <include>
       <uri>
       https://fuel.gazebosim.org/1.0/OpenRobotics/models/MaleVisitorOnPhone
       </uri>
-      <name>Person 1 - Standing</name>
-      <pose>1 -1 0 0 0 1.57</pose>
+      <name>Person 1</name>
+      <pose>12.6 6.6 0 0 0 -2.6</pose>
     </include>
-
     <include>
       <uri>
       https://fuel.gazebosim.org/1.0/plateau/models/Casual female
       </uri>
-      <name>Person 2 - Walking</name>
-      <pose>-12 15 0 0 0 0</pose>
+      <name>Person 2</name>
+      <pose>12.9 -23.2 0 0 0 2.4</pose>
     </include>
-
-  
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/MaleVisitorOnPhone</uri>
-      <name>Person 3 - Shelf Test</name>
-      <pose>-7.4 -4.5 0 0 0 1.57</pose>
+      <uri>
+      https://fuel.gazebosim.org/1.0/OpenRobotics/models/MaleVisitorOnPhone
+      </uri>
+      <name>Person 3</name>
+      <pose>-7 11 0 0 0 -0.6</pose>
+    </include>
+    <include>
+      <uri>
+      https://fuel.gazebosim.org/1.0/plateau/models/Casual female
+      </uri>
+      <name>Person 4</name>
+      <pose>-12.5 -16 0 0 0 0.8</pose>
+    </include>
+    <include>
+      <uri>
+        https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair
+      </uri>
+      <name>chair_extra_0</name>
+      <pose>-5.5 -17 0 0 0 1.0</pose>
     </include>
 
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/plateau/models/Casual female</uri>
-      <name>Person 4 - Coverage Test</name>
-      <pose>-12.5 23.5 0 0 0 0</pose>
+      <uri>
+        https://fuel.gazebosim.org/1.0/OpenRobotics/models/foldable_chair
+      </uri>
+      <name>fchair_extra_0</name>
+      <pose>5 13.5 0 0 0 -2.3</pose>
     </include>
-
-</world>
+  </world>
 </sdf>
