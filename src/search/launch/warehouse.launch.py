@@ -1,5 +1,7 @@
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, EmitEvent, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
+from launch.events import Shutdown
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -14,15 +16,42 @@ def generate_launch_description():
     confirmation_observations = LaunchConfiguration('confirmation_observations')
     scan_steps = LaunchConfiguration('scan_steps')
     scan_pause = LaunchConfiguration('scan_pause')
+    max_waypoints = LaunchConfiguration('max_waypoints')
+
+    search_node = Node(
+        package='search',
+        executable='warehouse_route',
+        output='screen',
+        condition=IfCondition(run_search),
+        parameters=[{
+            'use_sim_time': True,
+            'max_waypoints': ParameterValue(max_waypoints, value_type=int),
+            'spin_at_waypoints': True,
+            'scan_steps': ParameterValue(scan_steps, value_type=int),
+            'scan_pause': ParameterValue(scan_pause, value_type=float),
+            'navigation_timeout': 600,
+            'spin_timeout': 45,
+            'integrated_tracking': True,
+            'merge_distance': 0.6,
+            'confirmation_observations': ParameterValue(confirmation_observations, value_type=int)
+        }]
+    )
 
     return LaunchDescription([
         DeclareLaunchArgument('run_search', default_value='false'),
         DeclareLaunchArgument('model', default_value='yolov8n.pt'),
         DeclareLaunchArgument('confidence', default_value='0.5'),
         DeclareLaunchArgument('max_rate', default_value='4.0'),
-        DeclareLaunchArgument('confirmation_observations', default_value='3'),
+        DeclareLaunchArgument('confirmation_observations', default_value='5'),
         DeclareLaunchArgument('scan_steps', default_value='2'),
         DeclareLaunchArgument('scan_pause', default_value='0.0'),
+        DeclareLaunchArgument('max_waypoints', default_value='0'),
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=search_node,
+                on_exit=[EmitEvent(event=Shutdown(reason='Warehouse search exited'))]
+            )
+        ),
 
         Node(
             package='detector',
@@ -57,22 +86,6 @@ def generate_launch_description():
             }]
         ),
 
-        Node(
-            package='search',
-            executable='warehouse_route',
-            output='screen',
-            condition=IfCondition(run_search),
-            parameters=[{
-                'use_sim_time': True,
-                'max_waypoints': 0,
-                'spin_at_waypoints': True,
-                'scan_steps': ParameterValue(scan_steps, value_type=int),
-                'scan_pause': ParameterValue(scan_pause, value_type=float),
-                'navigation_timeout': 600,
-                'spin_timeout': 45,
-                'integrated_tracking': True,
-                'merge_distance': 0.6,
-                'confirmation_observations': ParameterValue(confirmation_observations, value_type=int)
-            }]
-        )
+        search_node
+
     ])
