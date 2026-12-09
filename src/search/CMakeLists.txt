@@ -33,7 +33,6 @@ ament_target_dependencies(warehouse_route
   navigation
 )
 
-# The professor's navigation package exports the navigator library target.
 if(TARGET navigator)
   target_link_libraries(warehouse_route navigator)
 elseif(TARGET navigation::navigator)
