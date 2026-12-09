@@ -124,7 +124,7 @@ int main(int argc, char **argv)
         if (!localizer)
             return;
         people.clear();
-        for (const auto &track : localizer->snapshot())
+        for (const auto &track : localizer->confirmedSnapshot())
             people[track.id] = {track.x, track.y, track.count};
     };
     std::vector<std::pair<double, double>> waypoints;
