@@ -21,9 +21,9 @@ ROS/apt dependencies (install any not already provided by MRTP):
   python3-venv
 
 Python detector:
-  ultralytics (YOLOv8)
-  torch and torchvision (installed with Ultralytics)
-  numpy and OpenCV (compatible with the ROS Jazzy cv_bridge build)
+  See requirements.txt for the measured Python 3.12 package versions.
+  Use a virtual environment with system site packages and CPU PyTorch.
+  Keep NumPy 1.26.4 for compatibility with the ROS Jazzy cv_bridge build.
 
 Model:
   models/yolov8n.pt (pretrained COCO YOLOv8n weights)
