@@ -5,7 +5,8 @@ __pycache__/
 *.pyc
 .venv/
 .vscode/
-models/
+models/*
+!models/yolov8n.pt
 installed_dependencies.txt
 .installed_dependencies.*
 pilot_world.sdf
