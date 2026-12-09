@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <exception>
 #include <future>
 #include <map>
@@ -97,6 +98,11 @@ int main(int argc, char **argv)
     int spin_timeout = node->declare_parameter<int>("spin_timeout", 45);
     bool dry_run = node->declare_parameter<bool>("dry_run", false);
     bool spin_at_waypoints = node->declare_parameter<bool>("spin_at_waypoints", true);
+    const int scan_steps = static_cast<int>(std::clamp<int64_t>(
+        node->declare_parameter<int64_t>("scan_steps", 6), 2, 12));
+    double scan_pause = node->declare_parameter<double>("scan_pause", 0.75);
+    scan_pause = std::isfinite(scan_pause) ? std::clamp(scan_pause, 0.0, 5.0) : 0.75;
+    const double scan_angle = 6.28318 / scan_steps;
     bool integrated_tracking = node->declare_parameter<bool>("integrated_tracking", true);
     int perception_check_seconds = node->declare_parameter<int>("perception_check_seconds", 0);
     bool wait_for_perception = node->declare_parameter<bool>("wait_for_perception", true);
@@ -381,9 +387,9 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    auto observe_for = [&](int seconds)
+    auto observe_for = [&](double seconds)
     {
-        auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
         while (rclcpp::ok() && std::chrono::steady_clock::now() < until)
         {
             rclcpp::spin_some(node);
@@ -570,10 +576,10 @@ int main(int argc, char **argv)
 
         if (spin_at_waypoints)
         {
-            for (int turn = 0; turn < 2; ++turn)
+            for (int turn = 0; turn < scan_steps && rclcpp::ok(); ++turn)
             {
                 nav2_msgs::action::Spin::Goal spin_goal;
-                spin_goal.target_yaw = 3.14159;
+                spin_goal.target_yaw = scan_angle;
                 if (!rotate(spin_goal, spin_timeout, "Spin"))
                 {
                     RCLCPP_WARN(node->get_logger(),
@@ -583,6 +589,8 @@ int main(int argc, char **argv)
                     break;
                 }
                 ++completed_rotations;
+                if (scan_pause > 0.0)
+                    observe_for(scan_pause);
             }
         }
     }
@@ -617,7 +625,8 @@ int main(int argc, char **argv)
     RCLCPP_INFO(node->get_logger(), "Visited waypoints: %zu/%zu. Completed rotations: %d/%zu. Failed rotations: %d",
                 static_cast<std::size_t>(std::count(visited.begin(), visited.end(), true)),
                 waypoints.size(), completed_rotations,
-                spin_at_waypoints ? 2 * waypoints.size() : 0, failed_rotations);
+                spin_at_waypoints ? static_cast<std::size_t>(scan_steps) * waypoints.size() : 0,
+                failed_rotations);
     RCLCPP_INFO(node->get_logger(),
                 "Search finished. Confirmed people: %d. Navigation failures: %d",
                 confirmed, failed);
