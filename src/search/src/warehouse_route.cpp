@@ -98,6 +98,7 @@ int main(int argc, char **argv)
     bool dry_run = node->declare_parameter<bool>("dry_run", false);
     bool spin_at_waypoints = node->declare_parameter<bool>("spin_at_waypoints", true);
     bool integrated_tracking = node->declare_parameter<bool>("integrated_tracking", true);
+    int perception_check_seconds = node->declare_parameter<int>("perception_check_seconds", 0);
 
     // The autonomous search owns the RGB-D, camera-info and detection subscriptions.
     // For standalone navigation tests, disable integrated tracking if a separate
@@ -118,6 +119,14 @@ int main(int argc, char **argv)
         "/search_markers", rclcpp::QoS(1).reliable().transient_local());
 
     std::map<int, SeenPerson> people;
+    auto refresh_people = [&]()
+    {
+        if (!localizer)
+            return;
+        people.clear();
+        for (const auto &track : localizer->snapshot())
+            people[track.id] = {track.x, track.y, track.count};
+    };
     std::vector<std::pair<double, double>> waypoints;
     std::vector<bool> visited;
     geometry_msgs::msg::Pose home;
@@ -125,6 +134,7 @@ int main(int argc, char **argv)
 
     auto publish_markers = [&]()
     {
+        refresh_people();
         visualization_msgs::msg::MarkerArray output;
         visualization_msgs::msg::Marker clear;
         clear.action = visualization_msgs::msg::Marker::DELETEALL;
@@ -215,10 +225,33 @@ int main(int argc, char **argv)
         marker_pub->publish(output);
     };
 
+    auto report_people = [&]()
+    {
+        refresh_people();
+        int confirmed = 0;
+        for (const auto &entry : people)
+        {
+            if (entry.second.observations < 2)
+                continue;
+            RCLCPP_INFO(node->get_logger(),
+                        "Person %d: x=%.2f, y=%.2f, observations=%d",
+                        entry.first, entry.second.x, entry.second.y,
+                        entry.second.observations);
+            ++confirmed;
+        }
+        return confirmed;
+    };
+
     auto track_sub = node->create_subscription<visualization_msgs::msg::MarkerArray>(
         "/person_tracks", 10,
         [&](visualization_msgs::msg::MarkerArray::SharedPtr msg)
         {
+            // In integrated mode, the localizer owns the authoritative tracks.
+            if (localizer)
+            {
+                publish_markers();
+                return;
+            }
             for (const auto &marker : msg->markers)
             {
                 if (marker.action == visualization_msgs::msg::Marker::DELETEALL)
@@ -350,6 +383,38 @@ int main(int argc, char **argv)
         rclcpp::shutdown();
         return 0;
     }
+
+    auto observe_for = [&](int seconds)
+    {
+        auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        while (rclcpp::ok() && std::chrono::steady_clock::now() < until)
+        {
+            rclcpp::spin_some(node);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    };
+
+    if (perception_check_seconds > 0)
+    {
+        RCLCPP_INFO(node->get_logger(),
+                    "Stationary perception check for %d seconds; robot will not move",
+                    perception_check_seconds);
+        observe_for(perception_check_seconds);
+        if (localizer)
+            localizer->stop();
+        publish_markers();
+        int confirmed = report_people();
+        RCLCPP_INFO(node->get_logger(),
+                    "Perception check finished. Confirmed people: %d. Robot did not move.",
+                    confirmed);
+        rclcpp::shutdown();
+        return 0;
+    }
+
+    // Give the integrated sensor pipeline a brief opportunity to establish
+    // depth history, timestamped TF and initial detections before moving.
+    if (localizer)
+        observe_for(2);
 
     auto move_client = rclcpp_action::create_client<nav2_msgs::action::NavigateToPose>(
         node, "navigate_to_pose");
@@ -564,20 +629,13 @@ int main(int argc, char **argv)
         }
     }
 
+    if (localizer && rclcpp::ok())
+        observe_for(2);
+    if (localizer)
+        localizer->stop();
     rclcpp::spin_some(node);
-
-    int confirmed = 0;
-    for (const auto &entry : people)
-    {
-        if (entry.second.observations < 2)
-            continue;
-
-        RCLCPP_INFO(node->get_logger(),
-                    "Person %d: x=%.2f, y=%.2f, observations=%d",
-                    entry.first, entry.second.x, entry.second.y,
-                    entry.second.observations);
-        ++confirmed;
-    }
+    publish_markers();
+    int confirmed = report_people();
 
     RCLCPP_INFO(node->get_logger(),
                 "Search finished. Confirmed people: %d. Navigation failures: %d",
