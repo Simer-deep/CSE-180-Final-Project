@@ -15,11 +15,23 @@ source /opt/ros/jazzy/setup.bash
 source ~/MRTP/MRTP/install/setup.bash
 ```
 
-Install missing ROS and system dependencies using `dependencies.txt`. If rosdep is initialized and updated:
+Install missing ROS and system dependencies using the package manifests. If rosdep is initialized and updated:
 
 ```bash
 rosdep install --from-paths src --ignore-src --rosdistro jazzy --skip-keys navigation -y
 sudo apt install python3-venv python3-pip
+```
+
+If installing the dependencies manually instead, use:
+
+```bash
+sudo apt install \
+  ros-jazzy-rclcpp ros-jazzy-rclcpp-action ros-jazzy-rclpy \
+  ros-jazzy-geometry-msgs ros-jazzy-nav-msgs ros-jazzy-nav2-msgs \
+  ros-jazzy-sensor-msgs ros-jazzy-vision-msgs ros-jazzy-visualization-msgs \
+  ros-jazzy-tf2 ros-jazzy-tf2-ros ros-jazzy-tf2-geometry-msgs \
+  ros-jazzy-cv-bridge ros-jazzy-launch-ros python3-opencv \
+  python3-numpy python3-pip python3-venv
 ```
 
 Build with the ROS system interpreter before activating a virtual environment:
@@ -110,12 +122,12 @@ To test detection alone, use `run_search:=false` in the project launch. Stop tha
 
 ## Submission
 
-From the project workspace, with the detector environment active, run:
+To optionally record the tested environment, run from the project workspace with the detector environment active:
 
 ```bash
 bash scripts/prepare_submission.sh "$PWD/models/yolov8n.pt"
 ```
 
-This copies the weights to `models/yolov8n.pt` and records Python and apt packages in `installed_dependencies.txt`. Include both files, `requirements.txt`, `dependencies.txt`, your complete workspace source (including the course packages if submitting the combined workspace), and the separate report in the submission ZIP. Upload the ZIP to Canvas before the demo (at least one day ahead if possible). Do not submit a Docker image.
+This optional script verifies or copies the model weights and records the local Python and apt package inventory in `installed_dependencies.txt`. The generated inventory is not needed to run the project and is not tracked in Git. Submit the complete workspace with the source packages, model weights, `requirements.txt`, setup instructions, and the final report. Include the course packages if submitting a combined workspace. Do not submit a Docker image.
 
 Build and test the practice world before the demo. Bring the laptop with the code already built and arrive at least 10 minutes before your slot.
