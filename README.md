@@ -63,9 +63,10 @@ The terminal prints each confirmed person's map coordinates and observation coun
 - Detector rate: up to 4 Hz (use `max_rate:=2.0` on slower machines)
 - Duplicate distance: 0.6 m from the current map track center
 - Confirmation: 3 distinct image observations by default (`confirmation_observations:=2` is available for brief sightings)
+- Scan: six 60-degree turns with a 0.75-second pause after each turn
 - Navigation timeout: 600 seconds
 
-The search does not assume a particular number of people or read their positions from the world file.
+The search does not assume a particular number of people or read their positions from the world file. The overlapping scan views give the detector more time to see partially hidden people. For the original faster scan, add `scan_steps:=2 scan_pause:=0.0` to the launch command.
 
 ## Testing
 
