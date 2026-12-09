@@ -43,7 +43,7 @@ In a second terminal, source ROS, MRTP (if separate) and the project workspace. 
 ros2 launch search warehouse.launch.py model:="$PWD/models/yolov8n.pt" run_search:=true
 ```
 
-Use an absolute model path if the weights are stored elsewhere. The launch starts the Python detector and C++ search node with simulation time enabled. The search waits for synchronized camera and detector messages before moving.
+Use an absolute model path if the weights are stored elsewhere. The launch starts the Python detector and C++ search node with simulation time enabled. The search waits for synchronized camera and detector messages before moving. When the search exits, the launch stops the detector automatically; Gazebo and RViz remain open.
 
 ## RViz
 
@@ -60,9 +60,9 @@ The terminal prints each confirmed person's map coordinates and observation coun
 ## Parameters
 
 - YOLO confidence: 0.5
-- Detector rate: up to 4 Hz (use `max_rate:=2.0` on slower machines)
+- Detector rate: up to 4 Hz (on slower machines, use `max_rate:=2.0 confirmation_observations:=3`)
 - Duplicate distance: 0.6 m from the current map track center
-- Confirmation: 3 distinct image observations by default (`confirmation_observations:=2` is available for brief sightings)
+- Confirmation: 5 distinct image observations by default (configurable; minimum 2)
 - Scan: two 180-degree turns per waypoint, with no added pauses
 - Navigation timeout: 600 seconds
 
@@ -75,6 +75,8 @@ Check the route without moving:
 ```bash
 ros2 run search warehouse_route --ros-args -p use_sim_time:=true -p dry_run:=true
 ```
+
+For a short navigation test, add `max_waypoints:=1` to the full project launch.
 
 To test detection alone, use `run_search:=false` in the project launch. Stop that launch before running the full search so only one tracker is active.
 
