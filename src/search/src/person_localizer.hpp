@@ -118,7 +118,7 @@ public:
         depth_tolerance_ = node_->declare_parameter<double>("depth_tolerance", 0.15);
         merge_distance_ = node_->declare_parameter<double>("merge_distance", 0.6);
         const auto requested_confirmation =
-            node_->declare_parameter<int64_t>("confirmation_observations", 3);
+            node_->declare_parameter<int64_t>("confirmation_observations", 5);
         confirmation_observations_ = static_cast<int>(std::max<int64_t>(
             2, std::min<int64_t>(requested_confirmation, std::numeric_limits<int>::max())));
 
@@ -431,7 +431,7 @@ private:
     double max_depth_ = 8.0;
     double depth_tolerance_ = 0.15;
     double merge_distance_ = 0.6;
-    int confirmation_observations_ = 3;
+    int confirmation_observations_ = 5;
 
     rclcpp::CallbackGroup::SharedPtr sensor_group_;
     rclcpp::TimerBase::SharedPtr retry_timer_;
