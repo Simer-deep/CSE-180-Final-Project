@@ -43,7 +43,7 @@ def generate_launch_description():
                 'detections_topic': '/person_detections',
                 'min_depth': 0.4,
                 'max_depth': 8.0,
-                'merge_distance': 0.6
+                'merge_distance': 0.9
             }]
         ),
 
@@ -57,7 +57,7 @@ def generate_launch_description():
                 'use_sim_time': True,
                 'max_waypoints': 0,
                 'spin_at_waypoints': True,
-                'navigation_timeout': 120,
+                'navigation_timeout': 600,
                 'spin_timeout': 45
             }]
         )
