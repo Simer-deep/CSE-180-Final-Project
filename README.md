@@ -62,7 +62,7 @@ The terminal prints each confirmed person's map coordinates and observation coun
 - YOLO confidence: 0.5
 - Detector rate: up to 4 Hz (use `max_rate:=2.0` on slower machines)
 - Duplicate distance: 0.6 m from the current map track center
-- Confirmation: 3 distinct image observations by default (minimum 2)
+- Confirmation: 3 distinct image observations by default (`confirmation_observations:=2` is available for brief sightings)
 - Navigation timeout: 600 seconds
 
 The search does not assume a particular number of people or read their positions from the world file.
