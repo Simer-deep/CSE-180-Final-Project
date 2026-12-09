@@ -5,8 +5,6 @@
 
 #include "person_localizer.hpp"
 
-// Optional standalone localizer for camera tests. During the autonomous search,
-// warehouse_route owns the same subscriptions and this process is not launched.
 int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
