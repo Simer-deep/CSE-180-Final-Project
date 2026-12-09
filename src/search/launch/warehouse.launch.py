@@ -12,6 +12,8 @@ def generate_launch_description():
     confidence = LaunchConfiguration('confidence')
     max_rate = LaunchConfiguration('max_rate')
     confirmation_observations = LaunchConfiguration('confirmation_observations')
+    scan_steps = LaunchConfiguration('scan_steps')
+    scan_pause = LaunchConfiguration('scan_pause')
 
     return LaunchDescription([
         DeclareLaunchArgument('run_search', default_value='false'),
@@ -19,6 +21,8 @@ def generate_launch_description():
         DeclareLaunchArgument('confidence', default_value='0.5'),
         DeclareLaunchArgument('max_rate', default_value='4.0'),
         DeclareLaunchArgument('confirmation_observations', default_value='3'),
+        DeclareLaunchArgument('scan_steps', default_value='6'),
+        DeclareLaunchArgument('scan_pause', default_value='0.75'),
 
         Node(
             package='detector',
@@ -62,6 +66,8 @@ def generate_launch_description():
                 'use_sim_time': True,
                 'max_waypoints': 0,
                 'spin_at_waypoints': True,
+                'scan_steps': ParameterValue(scan_steps, value_type=int),
+                'scan_pause': ParameterValue(scan_pause, value_type=float),
                 'navigation_timeout': 600,
                 'spin_timeout': 45,
                 'integrated_tracking': True,
