@@ -14,8 +14,10 @@ def generate_launch_description():
                 "max_waypoints": 0,
                 "dry_run": False,
                 "spin_at_waypoints": True,
-                "navigation_timeout": 120,
-                "spin_timeout": 45
+                "navigation_timeout": 600,
+                "spin_timeout": 45,
+                "integrated_tracking": True,
+                "merge_distance": 0.6
             }]
         )
     ])

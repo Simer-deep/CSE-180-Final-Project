@@ -24,11 +24,21 @@ ament_target_dependencies(warehouse_route
   geometry_msgs
   nav_msgs
   nav2_msgs
+  sensor_msgs
+  vision_msgs
   visualization_msgs
   tf2
   tf2_ros
+  tf2_geometry_msgs
   navigation
 )
+
+# The professor's navigation package exports the navigator library target.
+if(TARGET navigator)
+  target_link_libraries(warehouse_route navigator)
+elseif(TARGET navigation::navigator)
+  target_link_libraries(warehouse_route navigation::navigator)
+endif()
 
 ament_target_dependencies(depth_tracker
   rclcpp
