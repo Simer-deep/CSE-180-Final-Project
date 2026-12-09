@@ -9,12 +9,12 @@
 #include <tf2_ros/transform_listener.h>
 #include <tf2/exceptions.h>
 #include <tf2/time.hpp>
-#include <navigation/navigation.hpp>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <exception>
+#include <future>
 #include <map>
 #include <memory>
 #include <string>
@@ -358,31 +358,57 @@ int main(int argc, char **argv)
         spin_at_waypoints = false;
     }
 
-    Navigator navigator;
-    navigator.set_parameter(rclcpp::Parameter("use_sim_time", true));
-
-    auto wait_for_task = [&](int timeout)
+    auto run_action = [&](auto client, const auto &goal, int timeout, const char *name)
     {
+        auto goal_future = client->async_send_goal(goal);
+        if (rclcpp::spin_until_future_complete(
+                node, goal_future, std::chrono::seconds(10)) !=
+            rclcpp::FutureReturnCode::SUCCESS)
+        {
+            RCLCPP_WARN(node->get_logger(), "%s: no goal response", name);
+            return false;
+        }
+
+        auto goal_handle = goal_future.get();
+        if (!goal_handle)
+        {
+            RCLCPP_WARN(node->get_logger(), "%s: goal rejected", name);
+            return false;
+        }
+
+        RCLCPP_INFO(node->get_logger(), "%s: goal accepted", name);
+        auto result_future = client->async_get_result(goal_handle);
         auto begun = std::chrono::steady_clock::now();
 
         while (rclcpp::ok())
         {
             rclcpp::spin_some(node);
 
-            if (navigator.IsTaskComplete())
-                return navigator.GetResult() == rclcpp_action::ResultCode::SUCCEEDED;
+            if (result_future.wait_for(std::chrono::milliseconds(0)) ==
+                std::future_status::ready)
+            {
+                auto result = result_future.get();
+                bool success = result.code == rclcpp_action::ResultCode::SUCCEEDED;
+                RCLCPP_INFO(node->get_logger(), "%s: %s (result %d)",
+                            name, success ? "succeeded" : "failed",
+                            static_cast<int>(result.code));
+                return success;
+            }
 
             if (std::chrono::steady_clock::now() - begun >
                 std::chrono::seconds(timeout))
             {
-                navigator.CancelTask();
+                RCLCPP_WARN(node->get_logger(), "%s: timed out; canceling goal", name);
+                auto cancel_future = client->async_cancel_goal(goal_handle);
+                rclcpp::spin_until_future_complete(
+                    node, cancel_future, std::chrono::seconds(3));
                 return false;
             }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 
-        navigator.CancelTask();
+        client->async_cancel_goal(goal_handle);
         return false;
     };
 
@@ -396,16 +422,18 @@ int main(int argc, char **argv)
         double y = waypoints[i].second;
         double angle = std::atan2(y - last_y, x - last_x);
 
-        auto goal = std::make_shared<geometry_msgs::msg::Pose>();
-        goal->position.x = x;
-        goal->position.y = y;
-        goal->orientation.z = std::sin(angle / 2.0);
-        goal->orientation.w = std::cos(angle / 2.0);
+        nav2_msgs::action::NavigateToPose::Goal goal;
+        goal.pose.header.frame_id = "map";
+        goal.pose.header.stamp = node->now();
+        goal.pose.pose.position.x = x;
+        goal.pose.pose.position.y = y;
+        goal.pose.pose.orientation.z = std::sin(angle / 2.0);
+        goal.pose.pose.orientation.w = std::cos(angle / 2.0);
 
         RCLCPP_INFO(node->get_logger(), "Waypoint %zu/%zu: (%.2f, %.2f)",
                     i + 1, waypoints.size(), x, y);
 
-        if (!navigator.GoToPose(goal) || !wait_for_task(navigation_timeout))
+        if (!run_action(move_client, goal, navigation_timeout, "Navigate"))
         {
             RCLCPP_WARN(node->get_logger(), "Could not reach waypoint %zu", i + 1);
             ++failed;
@@ -421,7 +449,9 @@ int main(int argc, char **argv)
         {
             for (int turn = 0; turn < 2; ++turn)
             {
-                if (!navigator.Spin(3.14159) || !wait_for_task(spin_timeout))
+                nav2_msgs::action::Spin::Goal spin_goal;
+                spin_goal.target_yaw = 3.14159;
+                if (!run_action(spin_client, spin_goal, spin_timeout, "Spin"))
                 {
                     RCLCPP_WARN(node->get_logger(),
                                 "Rotation failed at waypoint %zu", i + 1);
@@ -435,8 +465,11 @@ int main(int argc, char **argv)
     {
         RCLCPP_INFO(node->get_logger(), "Returning to the starting position");
 
-        auto goal = std::make_shared<geometry_msgs::msg::Pose>(home);
-        if (!navigator.GoToPose(goal) || !wait_for_task(navigation_timeout))
+        nav2_msgs::action::NavigateToPose::Goal goal;
+        goal.pose.header.frame_id = "map";
+        goal.pose.header.stamp = node->now();
+        goal.pose.pose = home;
+        if (!run_action(move_client, goal, navigation_timeout, "Return home"))
         {
             RCLCPP_ERROR(node->get_logger(), "Could not return to the starting position");
             ++failed;
