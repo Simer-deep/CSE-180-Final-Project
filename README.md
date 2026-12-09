@@ -2,7 +2,7 @@
 
 ROS 2 Jazzy project for autonomous warehouse exploration, RGB person detection, RGB-D localization in the map frame, duplicate tracking, visualization, and return-to-start navigation.
 
-**Status:** The previous direct-Nav2 implementation passed the full 18-waypoint default-world run (36 successful spins, two people, zero navigation failures). **This revised MRTP/integrated-node version must be rebuilt and retested before merging.** The baseline run does not prove the new code has passed. See [Remaining assignment checks](#remaining-assignment-checks).
+**Status:** The previous direct-Nav2 implementation passed the full 18-waypoint default-world run (36 successful spins, two people, zero navigation failures). The new MRTP version compiled and completed a short navigation/spin/return test successfully. Its first integrated perception run completed motion but reported zero tracks because depth timestamps were not matched. The latest source fixes sensor callback scheduling and timestamp buffering; **rebuild and verify perception and the full mission before merging**. See [Remaining assignment checks](#remaining-assignment-checks).
 
 ## Packages and architecture
 
@@ -193,6 +193,10 @@ The Python path and pretrained model location above are specific to the tested W
 Useful isolated checks:
 
 ```bash
+# With YOLO running and no standalone depth tracker, check integrated
+# RGB-D localization for 8 seconds without moving the robot:
+ros2 run search warehouse_route --ros-args -p use_sim_time:=true -p perception_check_seconds:=8
+
 # Does not move the robot:
 ros2 run search warehouse_route --ros-args -p use_sim_time:=true -p dry_run:=true
 
@@ -223,6 +227,8 @@ Both are inside the assignment's approximate **0.5 m** tolerance relative to the
 In that **baseline** run: **18/18 navigation goals**, **36/36 Spin goals**, **return home succeeded**, **2 confirmed tracks**, **0 navigation failures**, and approximately **16 minutes 21 seconds** total. These are **not yet retested results for the MRTP/integrated-node revision**.
 
 ### Observed failure and cause
+
+During the first integrated MRTP test, the robot navigated to the second person's viewpoint, spun twice, and returned home successfully, but the localizer repeatedly reported unmatched RGB/depth timestamps and confirmed zero people. The likely cause was sensor callback starvation during blocking Navigator polling. The revised localizer runs its mutually exclusive sensor callbacks in a dedicated executor within the same C++ search node, caches up to 120 depth frames, waits briefly for matching depth and image-time TF, and drops unsynchronized observations rather than substituting a latest transform. This fix needs a live rebuild and retest.
 
 Before increasing the navigation timeout, the search node canceled a long goal after **120 s** and also timed out returning home. The later integration test measured those same types of trips at **138.0 s** outbound and **133.4 s** returning, and they succeeded with a **600 s** limit. This demonstrates that the original timeout could terminate otherwise feasible routes. Another failure was a duplicate detection around `(0.82,-0.36)` with four observations near the standing person's earlier track: a nearest-neighbor spatial association limitation, addressed in this revision using recent-sighting association while restoring the 0.6 m rule; the change still needs a live retest.
 
