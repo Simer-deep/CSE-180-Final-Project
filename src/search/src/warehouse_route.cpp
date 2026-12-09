@@ -99,9 +99,9 @@ int main(int argc, char **argv)
     bool dry_run = node->declare_parameter<bool>("dry_run", false);
     bool spin_at_waypoints = node->declare_parameter<bool>("spin_at_waypoints", true);
     const int scan_steps = static_cast<int>(std::clamp<int64_t>(
-        node->declare_parameter<int64_t>("scan_steps", 6), 2, 12));
-    double scan_pause = node->declare_parameter<double>("scan_pause", 0.75);
-    scan_pause = std::isfinite(scan_pause) ? std::clamp(scan_pause, 0.0, 5.0) : 0.75;
+        node->declare_parameter<int64_t>("scan_steps", 2), 2, 12));
+    double scan_pause = node->declare_parameter<double>("scan_pause", 0.0);
+    scan_pause = std::isfinite(scan_pause) ? std::clamp(scan_pause, 0.0, 5.0) : 0.0;
     const double scan_angle = 6.28318 / scan_steps;
     bool integrated_tracking = node->declare_parameter<bool>("integrated_tracking", true);
     int perception_check_seconds = node->declare_parameter<int>("perception_check_seconds", 0);
