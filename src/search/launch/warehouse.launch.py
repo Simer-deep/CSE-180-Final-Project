@@ -3,17 +3,22 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
     run_search = LaunchConfiguration('run_search')
     model = LaunchConfiguration('model')
     confidence = LaunchConfiguration('confidence')
+    max_rate = LaunchConfiguration('max_rate')
+    confirmation_observations = LaunchConfiguration('confirmation_observations')
 
     return LaunchDescription([
         DeclareLaunchArgument('run_search', default_value='false'),
         DeclareLaunchArgument('model', default_value='yolov8n.pt'),
         DeclareLaunchArgument('confidence', default_value='0.5'),
+        DeclareLaunchArgument('max_rate', default_value='4.0'),
+        DeclareLaunchArgument('confirmation_observations', default_value='3'),
 
         Node(
             package='detector',
@@ -25,8 +30,8 @@ def generate_launch_description():
                 'image_topic': '/rgbd_camera/image',
                 'detections_topic': '/person_detections',
                 'model': model,
-                'confidence': confidence,
-                'max_rate': 2.0,
+                'confidence': ParameterValue(confidence, value_type=float),
+                'max_rate': ParameterValue(max_rate, value_type=float),
                 'show_image': True
             }]
         ),
@@ -34,7 +39,6 @@ def generate_launch_description():
         Node(
             package='search',
             executable='depth_tracker',
-            name='depth_tracker',
             output='screen',
             condition=UnlessCondition(run_search),
             parameters=[{
@@ -44,14 +48,14 @@ def generate_launch_description():
                 'detections_topic': '/person_detections',
                 'min_depth': 0.4,
                 'max_depth': 8.0,
-                'merge_distance': 0.6
+                'merge_distance': 0.6,
+                'confirmation_observations': ParameterValue(confirmation_observations, value_type=int)
             }]
         ),
 
         Node(
             package='search',
             executable='warehouse_route',
-            name='warehouse_route',
             output='screen',
             condition=IfCondition(run_search),
             parameters=[{
@@ -61,7 +65,8 @@ def generate_launch_description():
                 'navigation_timeout': 600,
                 'spin_timeout': 45,
                 'integrated_tracking': True,
-                'merge_distance': 0.6
+                'merge_distance': 0.6,
+                'confirmation_observations': ParameterValue(confirmation_observations, value_type=int)
             }]
         )
     ])

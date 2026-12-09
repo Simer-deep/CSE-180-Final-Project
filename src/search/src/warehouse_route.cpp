@@ -99,10 +99,8 @@ int main(int argc, char **argv)
     bool spin_at_waypoints = node->declare_parameter<bool>("spin_at_waypoints", true);
     bool integrated_tracking = node->declare_parameter<bool>("integrated_tracking", true);
     int perception_check_seconds = node->declare_parameter<int>("perception_check_seconds", 0);
+    bool wait_for_perception = node->declare_parameter<bool>("wait_for_perception", true);
 
-    // The autonomous search owns the RGB-D, camera-info and detection subscriptions.
-    // For standalone navigation tests, disable integrated tracking if a separate
-    // depth_tracker process is already running.
     std::unique_ptr<PersonLocalizer> localizer;
     if (integrated_tracking)
         localizer = std::make_unique<PersonLocalizer>(node, tf_buffer);
@@ -246,7 +244,6 @@ int main(int argc, char **argv)
         "/person_tracks", 10,
         [&](visualization_msgs::msg::MarkerArray::SharedPtr msg)
         {
-            // In integrated mode, the localizer owns the authoritative tracks.
             if (localizer)
             {
                 publish_markers();
@@ -411,10 +408,25 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    // Give the integrated sensor pipeline a brief opportunity to establish
-    // depth history, timestamped TF and initial detections before moving.
-    if (localizer)
-        observe_for(2);
+    if (localizer && wait_for_perception)
+    {
+        RCLCPP_INFO(node->get_logger(), "Waiting for synchronized camera and detector messages");
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+        while (rclcpp::ok() && !localizer->ready() &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            rclcpp::spin_some(node);
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        if (!rclcpp::ok() || !localizer->ready())
+        {
+            RCLCPP_ERROR(node->get_logger(), "Perception not ready; search will not start");
+            localizer->stop();
+            rclcpp::shutdown();
+            return 1;
+        }
+        RCLCPP_INFO(node->get_logger(), "Perception ready");
+    }
 
     auto move_client = rclcpp_action::create_client<nav2_msgs::action::NavigateToPose>(
         node, "navigate_to_pose");
@@ -430,74 +442,34 @@ int main(int argc, char **argv)
     if (spin_at_waypoints &&
         !spin_client->wait_for_action_server(std::chrono::seconds(10)))
     {
-        RCLCPP_WARN(node->get_logger(), "Spin is unavailable; skipping rotations");
-        spin_at_waypoints = false;
+        RCLCPP_ERROR(node->get_logger(), "Spin action unavailable; search will not start");
+        rclcpp::shutdown();
+        return 1;
     }
 
-    auto run_action = [&](auto client, const auto &goal, int timeout, const char *name)
+    bool abort_mission = false;
+
+    auto cancel_uncertain_goal = [&](auto client, const char *name)
     {
-        auto goal_future = client->async_send_goal(goal);
-        if (rclcpp::spin_until_future_complete(
-                node, goal_future, std::chrono::seconds(10)) !=
-            rclcpp::FutureReturnCode::SUCCESS)
+        abort_mission = true;
+        RCLCPP_ERROR(node->get_logger(),
+                     "%s: goal state uncertain; canceling and stopping mission", name);
+        if (!rclcpp::ok())
+            return;
+        try
         {
-            RCLCPP_WARN(node->get_logger(), "%s: no goal response", name);
-            return false;
+            auto cancel_future = client->async_cancel_all_goals();
+            if (rclcpp::spin_until_future_complete(
+                    node, cancel_future, std::chrono::seconds(5)) !=
+                rclcpp::FutureReturnCode::SUCCESS)
+                RCLCPP_ERROR(node->get_logger(), "No cancellation response; check robot");
         }
-
-        auto goal_handle = goal_future.get();
-        if (!goal_handle)
+        catch (const std::exception &error)
         {
-            RCLCPP_WARN(node->get_logger(), "%s: goal rejected", name);
-            return false;
+            RCLCPP_ERROR(node->get_logger(), "Cancellation request failed: %s", error.what());
         }
-
-        RCLCPP_INFO(node->get_logger(), "%s: goal accepted", name);
-        auto result_future = client->async_get_result(goal_handle);
-        auto begun = std::chrono::steady_clock::now();
-
-        while (rclcpp::ok())
-        {
-            rclcpp::spin_some(node);
-
-            if (result_future.wait_for(std::chrono::milliseconds(0)) ==
-                std::future_status::ready)
-            {
-                auto result = result_future.get();
-                bool success = result.code == rclcpp_action::ResultCode::SUCCEEDED;
-                RCLCPP_INFO(node->get_logger(), "%s: %s (result %d, elapsed %.1f s)",
-                            name, success ? "succeeded" : "failed",
-                            static_cast<int>(result.code),
-                            std::chrono::duration<double>(
-                                std::chrono::steady_clock::now() - begun).count());
-                return success;
-            }
-
-            if (std::chrono::steady_clock::now() - begun >
-                std::chrono::seconds(timeout))
-            {
-                RCLCPP_WARN(node->get_logger(),
-                            "%s: timed out after %.1f s (limit %d s); canceling goal",
-                            name, std::chrono::duration<double>(
-                                std::chrono::steady_clock::now() - begun).count(),
-                            timeout);
-                auto cancel_future = client->async_cancel_goal(goal_handle);
-                rclcpp::spin_until_future_complete(
-                    node, cancel_future, std::chrono::seconds(3));
-                return false;
-            }
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-
-        client->async_cancel_goal(goal_handle);
-        return false;
     };
 
-
-    // Use the provided MRTP Navigator for goal submission and completion.
-    // Keep the tested direct clients as fallbacks for the Navigator wrapper's
-    // acceptance-status race (a goal may already be executing at response time).
     auto navigator = std::make_shared<Navigator>();
     if (navigator->has_parameter("use_sim_time"))
         navigator->set_parameter(rclcpp::Parameter("use_sim_time", true));
@@ -505,7 +477,7 @@ int main(int argc, char **argv)
         navigator->declare_parameter<bool>("use_sim_time", true);
     rclcpp::spin_some(navigator);
 
-    auto wait_mrtp = [&](int timeout, const char *name)
+    auto wait_mrtp = [&](auto client, int timeout, const char *name)
     {
         auto begun = std::chrono::steady_clock::now();
         while (rclcpp::ok())
@@ -531,12 +503,12 @@ int main(int argc, char **argv)
                             "%s: MRTP Navigator timed out after %.1f s; canceling",
                             name, std::chrono::duration<double>(
                                 std::chrono::steady_clock::now() - begun).count());
-                navigator->CancelTask();
+                cancel_uncertain_goal(client, name);
                 return false;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
-        navigator->CancelTask();
+        abort_mission = true;
         return false;
     };
 
@@ -545,31 +517,29 @@ int main(int argc, char **argv)
     {
         auto pose = std::make_shared<geometry_msgs::msg::Pose>(goal.pose.pose);
         if (navigator->GoToPose(pose))
-            return wait_mrtp(timeout, name);
+            return wait_mrtp(move_client, timeout, name);
 
-        RCLCPP_WARN(node->get_logger(),
-                    "%s: MRTP Navigator did not report acceptance; retrying via Nav2 action",
-                    name);
-        return run_action(move_client, goal, timeout, name);
+        cancel_uncertain_goal(move_client, name);
+        return false;
     };
 
     auto rotate = [&](const nav2_msgs::action::Spin::Goal &goal,
                       int timeout, const char *name)
     {
         if (navigator->Spin(goal.target_yaw))
-            return wait_mrtp(timeout, name);
+            return wait_mrtp(spin_client, timeout, name);
 
-        RCLCPP_WARN(node->get_logger(),
-                    "%s: MRTP Navigator did not report acceptance; retrying via Nav2 action",
-                    name);
-        return run_action(spin_client, goal, timeout, name);
+        cancel_uncertain_goal(spin_client, name);
+        return false;
     };
 
     double last_x = home.position.x;
     double last_y = home.position.y;
     int failed = 0;
+    int failed_rotations = 0;
+    int completed_rotations = 0;
 
-    for (std::size_t i = 0; i < waypoints.size() && rclcpp::ok(); ++i)
+    for (std::size_t i = 0; i < waypoints.size() && rclcpp::ok() && !abort_mission; ++i)
     {
         double x = waypoints[i].first;
         double y = waypoints[i].second;
@@ -608,13 +578,16 @@ int main(int argc, char **argv)
                 {
                     RCLCPP_WARN(node->get_logger(),
                                 "Rotation failed at waypoint %zu", i + 1);
+                    ++failed;
+                    ++failed_rotations;
                     break;
                 }
+                ++completed_rotations;
             }
         }
     }
 
-    if (rclcpp::ok())
+    if (rclcpp::ok() && !abort_mission)
     {
         RCLCPP_INFO(node->get_logger(), "Returning to the starting position");
 
@@ -629,18 +602,26 @@ int main(int argc, char **argv)
         }
     }
 
-    if (localizer && rclcpp::ok())
+    if (abort_mission)
+        RCLCPP_ERROR(node->get_logger(), "Mission aborted; no more movement goals will be sent");
+    if (localizer && rclcpp::ok() && !abort_mission)
         observe_for(2);
     if (localizer)
         localizer->stop();
+    if (!rclcpp::ok())
+        return 1;
     rclcpp::spin_some(node);
     publish_markers();
     int confirmed = report_people();
 
+    RCLCPP_INFO(node->get_logger(), "Visited waypoints: %zu/%zu. Completed rotations: %d/%zu. Failed rotations: %d",
+                static_cast<std::size_t>(std::count(visited.begin(), visited.end(), true)),
+                waypoints.size(), completed_rotations,
+                spin_at_waypoints ? 2 * waypoints.size() : 0, failed_rotations);
     RCLCPP_INFO(node->get_logger(),
                 "Search finished. Confirmed people: %d. Navigation failures: %d",
                 confirmed, failed);
 
     rclcpp::shutdown();
-    return failed == 0 ? 0 : 1;
+    return failed == 0 && !abort_mission ? 0 : 1;
 }

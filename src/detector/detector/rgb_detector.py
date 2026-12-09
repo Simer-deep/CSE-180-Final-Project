@@ -18,7 +18,7 @@ class RgbDetector(Node):
         self.declare_parameter('detections_topic', '/person_detections')
         self.declare_parameter('model', 'yolov8n.pt')
         self.declare_parameter('confidence', 0.5)
-        self.declare_parameter('max_rate', 2.0)
+        self.declare_parameter('max_rate', 4.0)
         self.declare_parameter('image_size', 640)
         self.declare_parameter('show_image', False)
 

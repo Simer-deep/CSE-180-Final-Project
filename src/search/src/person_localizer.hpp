@@ -13,6 +13,7 @@
 #include <tf2/exceptions.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -33,7 +34,6 @@ struct PersonTrack
     double y;
     int count;
     rclcpp::Time last_seen;
-    std::deque<std::pair<double, double>> recent;
 };
 
 inline double readDepth(const sensor_msgs::msg::Image &image, int x, int y)
@@ -117,17 +117,11 @@ public:
         max_depth_ = node_->declare_parameter<double>("max_depth", 8.0);
         depth_tolerance_ = node_->declare_parameter<double>("depth_tolerance", 0.15);
         merge_distance_ = node_->declare_parameter<double>("merge_distance", 0.6);
-        // Require independent repeated sightings before publishing a person.
-        // Three frames reject short two-frame localization outliers without
-        // changing the professor's 0.6 m spatial association threshold.
         const auto requested_confirmation =
             node_->declare_parameter<int64_t>("confirmation_observations", 3);
         confirmation_observations_ = static_cast<int>(std::max<int64_t>(
             2, std::min<int64_t>(requested_confirmation, std::numeric_limits<int>::max())));
 
-        // The mission's Navigator may block while polling an action. Process
-        // sensor callbacks continuously in their own callback group/executor,
-        // rather than depending on the mission loop calling spin_some().
         sensor_group_ = node_->create_callback_group(
             rclcpp::CallbackGroupType::MutuallyExclusive, false);
         rclcpp::SubscriptionOptions options;
@@ -151,8 +145,6 @@ public:
             [this](sensor_msgs::msg::Image::SharedPtr msg)
             {
                 depth_images_.push_back(std::move(msg));
-                // Keep enough history for detector inference latency without
-                // allowing the depth-image memory usage to grow indefinitely.
                 while (depth_images_.size() > 120)
                     depth_images_.pop_front();
                 processPending();
@@ -162,7 +154,7 @@ public:
             detections_topic, 10,
             [this](vision_msgs::msg::Detection2DArray::SharedPtr msg)
             {
-                if (!msg->detections.empty())
+                if (!msg->detections.empty() || !ready_.load())
                 {
                     pending_.push_back({std::move(msg), std::chrono::steady_clock::now()});
                     while (pending_.size() > 32)
@@ -171,7 +163,6 @@ public:
                 processPending();
             }, options);
 
-        // A timer also retries when TF becomes available just after the frame.
         retry_timer_ = node_->create_wall_timer(
             std::chrono::milliseconds(50), [this]() { processPending(); },
             sensor_group_);
@@ -198,6 +189,11 @@ public:
         }
     }
 
+    bool ready() const
+    {
+        return ready_.load();
+    }
+
     std::vector<PersonTrack> confirmedSnapshot() const
     {
         std::lock_guard<std::mutex> guard(tracks_mutex_);
@@ -222,9 +218,6 @@ private:
 
     void processPending()
     {
-        // This function and all sensor callbacks share a mutually exclusive
-        // callback group. Never substitute the latest depth or TF for an older
-        // detection just to make a match.
         while (!pending_.empty())
         {
             auto &pending = pending_.front();
@@ -248,7 +241,6 @@ private:
                 }
             }
 
-            // Wait for the neighboring depth frame if it may still arrive.
             bool paired = camera_info_ && depth && nearest_gap <= depth_tolerance_ &&
                 (have_depth_at_or_after_stamp || nearest_gap < 0.005 ||
                  age > std::chrono::milliseconds(200));
@@ -262,7 +254,9 @@ private:
                     auto transform = tf_buffer_->lookupTransform(
                         "map", depth->header.frame_id, time,
                         rclcpp::Duration::from_seconds(0.0));
-                    processDetections(msg, *depth, transform);
+                    if (!msg.detections.empty())
+                        processDetections(msg, *depth, transform);
+                    ready_.store(true);
                     processed = true;
                 }
                 catch (const tf2::TransformException &error)
@@ -364,37 +358,20 @@ private:
         for (std::size_t i = 0; i < tracks_.size(); ++i)
         {
             const auto &track = tracks_[i];
-            // One track must never absorb two detections from the same RGB frame.
             if (track.last_seen == time)
                 continue;
 
             double dist = std::hypot(x - track.x, y - track.y);
-            if (dist < nearest)
+            if (dist <= merge_distance_ && (closest < 0 || dist < nearest))
             {
                 nearest = dist;
                 closest = static_cast<int>(i);
             }
-
-            // The merge rule remains M=0.6 m. Recent individual measurements
-            // help associate different viewpoints when the running mean lags.
-            if (dist < 0.85)
-                for (const auto &sample : track.recent)
-                {
-                    double sample_dist = std::hypot(x - sample.first,
-                                                    y - sample.second);
-                    if (sample_dist < nearest)
-                    {
-                        nearest = sample_dist;
-                        closest = static_cast<int>(i);
-                    }
-                }
         }
 
         if (closest < 0)
         {
-            PersonTrack track{next_track_id_++, x, y, 1, time, {}};
-            track.recent.emplace_back(x, y);
-            tracks_.push_back(std::move(track));
+            tracks_.push_back({next_track_id_++, x, y, 1, time});
             return;
         }
 
@@ -404,15 +381,11 @@ private:
         track.y += weight * (y - track.y);
         ++track.count;
         track.last_seen = time;
-        track.recent.emplace_back(x, y);
-        while (track.recent.size() > 16)
-            track.recent.pop_front();
     }
 
     void publish(const builtin_interfaces::msg::Time &stamp)
     {
         visualization_msgs::msg::MarkerArray output;
-        // Clear stale visual markers if the tracker starts fresh.
         visualization_msgs::msg::Marker clear;
         clear.header.frame_id = "map";
         clear.header.stamp = stamp;
@@ -421,7 +394,6 @@ private:
 
         for (const auto &track : tracks_)
         {
-            // Only publish tracks that meet the independent-sighting rule.
             if (!isConfirmed(track))
                 continue;
 
@@ -453,6 +425,7 @@ private:
     std::deque<PendingDetection> pending_;
     mutable std::mutex tracks_mutex_;
     std::vector<PersonTrack> tracks_;
+    std::atomic<bool> ready_{false};
     int next_track_id_ = 1;
     double min_depth_ = 0.4;
     double max_depth_ = 8.0;

@@ -10,7 +10,6 @@ If the project is a separate workspace, source MRTP before building it. In the c
 
 ```bash
 source /opt/ros/jazzy/setup.bash
-# If MRTP is a separate workspace, source its install/setup.bash here.
 colcon build --packages-select detector search
 source install/setup.bash
 ```
@@ -44,7 +43,7 @@ In a second terminal, source ROS, MRTP (if separate) and the project workspace. 
 ros2 launch search warehouse.launch.py model:="$PWD/models/yolov8n.pt" run_search:=true
 ```
 
-Use an absolute model path if the weights are stored elsewhere. The launch starts the Python detector and C++ search node with simulation time enabled.
+Use an absolute model path if the weights are stored elsewhere. The launch starts the Python detector and C++ search node with simulation time enabled. The search waits for synchronized camera and detector messages before moving.
 
 ## RViz
 
@@ -56,14 +55,14 @@ Use `map` as the fixed frame.
 | MarkerArray | `/person_tracks` |
 | MarkerArray | `/search_markers` |
 
-The terminal prints each confirmed person's map coordinates and observation count at the end.
+The terminal prints each confirmed person's map coordinates and observation count, waypoint and rotation totals, and any movement failures at the end.
 
 ## Parameters
 
 - YOLO confidence: 0.5
-- Detector rate: 2 Hz
-- Duplicate distance: 0.6 m
-- Confirmation: 3 independent observations (configurable; minimum 2)
+- Detector rate: up to 4 Hz (use `max_rate:=2.0` on slower machines)
+- Duplicate distance: 0.6 m from the current map track center
+- Confirmation: 3 distinct image observations by default (`confirmation_observations:=2` is available for brief sightings)
 - Navigation timeout: 600 seconds
 
 The search does not assume a particular number of people or read their positions from the world file.

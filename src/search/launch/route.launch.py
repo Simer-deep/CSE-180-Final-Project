@@ -7,7 +7,6 @@ def generate_launch_description():
         Node(
             package="search",
             executable="warehouse_route",
-            name="warehouse_route",
             output="screen",
             parameters=[{
                 "use_sim_time": True,
@@ -17,6 +16,7 @@ def generate_launch_description():
                 "navigation_timeout": 600,
                 "spin_timeout": 45,
                 "integrated_tracking": True,
+                "wait_for_perception": False,
                 "merge_distance": 0.6
             }]
         )
