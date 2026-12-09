@@ -90,7 +90,7 @@ int main(int argc, char **argv)
 
     auto route = node->declare_parameter<std::vector<double>>("waypoints", default_route);
     int max_waypoints = node->declare_parameter<int>("max_waypoints", 0);
-    int navigation_timeout = node->declare_parameter<int>("navigation_timeout", 120);
+    int navigation_timeout = node->declare_parameter<int>("navigation_timeout", 600);
     int spin_timeout = node->declare_parameter<int>("spin_timeout", 45);
     bool dry_run = node->declare_parameter<bool>("dry_run", false);
     bool spin_at_waypoints = node->declare_parameter<bool>("spin_at_waypoints", true);
@@ -389,16 +389,22 @@ int main(int argc, char **argv)
             {
                 auto result = result_future.get();
                 bool success = result.code == rclcpp_action::ResultCode::SUCCEEDED;
-                RCLCPP_INFO(node->get_logger(), "%s: %s (result %d)",
+                RCLCPP_INFO(node->get_logger(), "%s: %s (result %d, elapsed %.1f s)",
                             name, success ? "succeeded" : "failed",
-                            static_cast<int>(result.code));
+                            static_cast<int>(result.code),
+                            std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - begun).count());
                 return success;
             }
 
             if (std::chrono::steady_clock::now() - begun >
                 std::chrono::seconds(timeout))
             {
-                RCLCPP_WARN(node->get_logger(), "%s: timed out; canceling goal", name);
+                RCLCPP_WARN(node->get_logger(),
+                            "%s: timed out after %.1f s (limit %d s); canceling goal",
+                            name, std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - begun).count(),
+                            timeout);
                 auto cancel_future = client->async_cancel_goal(goal_handle);
                 rclcpp::spin_until_future_complete(
                     node, cancel_future, std::chrono::seconds(3));
