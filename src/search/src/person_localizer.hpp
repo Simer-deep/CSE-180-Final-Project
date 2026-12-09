@@ -120,8 +120,10 @@ public:
         // Require independent repeated sightings before publishing a person.
         // Three frames reject short two-frame localization outliers without
         // changing the professor's 0.6 m spatial association threshold.
-        confirmation_observations_ = std::max(
-            2, node_->declare_parameter<int>("confirmation_observations", 3));
+        const auto requested_confirmation =
+            node_->declare_parameter<int64_t>("confirmation_observations", 3);
+        confirmation_observations_ = static_cast<int>(std::max<int64_t>(
+            2, std::min<int64_t>(requested_confirmation, std::numeric_limits<int>::max())));
 
         // The mission's Navigator may block while polling an action. Process
         // sensor callbacks continuously in their own callback group/executor,
