@@ -117,6 +117,11 @@ public:
         max_depth_ = node_->declare_parameter<double>("max_depth", 8.0);
         depth_tolerance_ = node_->declare_parameter<double>("depth_tolerance", 0.15);
         merge_distance_ = node_->declare_parameter<double>("merge_distance", 0.6);
+        // Require independent repeated sightings before publishing a person.
+        // Three frames reject short two-frame localization outliers without
+        // changing the professor's 0.6 m spatial association threshold.
+        confirmation_observations_ = std::max(
+            2, node_->declare_parameter<int>("confirmation_observations", 3));
 
         // The mission's Navigator may block while polling an action. Process
         // sensor callbacks continuously in their own callback group/executor,
@@ -173,8 +178,8 @@ public:
         worker_ = std::thread([this]() { sensor_executor_.spin(); });
 
         RCLCPP_INFO(node_->get_logger(),
-                    "Person localizer ready: merge distance %.2f m; independent sensor executor",
-                    merge_distance_);
+                    "Person localizer ready: merge distance %.2f m; minimum %d observations; independent sensor executor",
+                    merge_distance_, confirmation_observations_);
     }
 
     ~PersonLocalizer()
@@ -191,13 +196,22 @@ public:
         }
     }
 
-    std::vector<PersonTrack> snapshot() const
+    std::vector<PersonTrack> confirmedSnapshot() const
     {
         std::lock_guard<std::mutex> guard(tracks_mutex_);
-        return tracks_;
+        std::vector<PersonTrack> confirmed;
+        for (const auto &track : tracks_)
+            if (isConfirmed(track))
+                confirmed.push_back(track);
+        return confirmed;
     }
 
 private:
+    bool isConfirmed(const PersonTrack &track) const
+    {
+        return track.count >= confirmation_observations_;
+    }
+
     struct PendingDetection
     {
         vision_msgs::msg::Detection2DArray::SharedPtr msg;
@@ -332,7 +346,7 @@ private:
         {
             int confirmed = 0;
             for (const auto &track : tracks_)
-                if (track.count >= 2)
+                if (isConfirmed(track))
                     ++confirmed;
             RCLCPP_INFO(node_->get_logger(),
                         "Detections: %zu, tracked: %zu, confirmed: %d",
@@ -405,8 +419,8 @@ private:
 
         for (const auto &track : tracks_)
         {
-            // A single observation is not a confirmed person.
-            if (track.count < 2)
+            // Only publish tracks that meet the independent-sighting rule.
+            if (!isConfirmed(track))
                 continue;
 
             visualization_msgs::msg::Marker marker;
@@ -442,6 +456,7 @@ private:
     double max_depth_ = 8.0;
     double depth_tolerance_ = 0.15;
     double merge_distance_ = 0.6;
+    int confirmation_observations_ = 3;
 
     rclcpp::CallbackGroup::SharedPtr sensor_group_;
     rclcpp::TimerBase::SharedPtr retry_timer_;
