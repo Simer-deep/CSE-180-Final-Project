@@ -2,7 +2,7 @@
 
 ROS 2 Jazzy project for autonomous warehouse exploration, RGB person detection, RGB-D localization in the map frame, duplicate tracking, visualization, and return-to-start navigation.
 
-**Status:** The previous direct-Nav2 implementation passed the full 18-waypoint default-world run (36 successful spins, two people, zero navigation failures). The new MRTP version compiled and completed a short navigation/spin/return test successfully. Its first integrated perception run completed motion but reported zero tracks because depth timestamps were not matched. The latest source fixes sensor callback scheduling and timestamp buffering; **rebuild and verify perception and the full mission before merging**. See [Remaining assignment checks](#remaining-assignment-checks).
+**Status:** The MRTP/integrated-node version completed all 18 waypoints, 36 spins, and return home with zero navigation failures. Both actual people were localized within 0.5 m, but the run also reported a two-observation duplicate or false track. The latest source increases the default confirmation requirement to three independent image observations, retaining M=0.6 m. **The new confirmation policy still needs a rebuild and live retest before merging.** See [Remaining assignment checks](#remaining-assignment-checks).
 
 ## Packages and architecture
 
@@ -104,6 +104,7 @@ A waypoint is rejected when it or any checked map cell within approximately 0.35
 | Tracker | `depth_tolerance` | 0.15 s |
 | Tracker | `min_depth`, `max_depth` | 0.4 m, 8.0 m |
 | Tracker | `merge_distance` | **0.6 m (assignment value)** |
+| Tracker | `confirmation_observations` | 3 distinct image observations (minimum 2) |
 | Route | `navigation_timeout` | **600 s** |
 | Route | `spin_timeout` | 45 s |
 | Route | `spin_at_waypoints` | `true` |
@@ -112,7 +113,7 @@ A waypoint is rejected when it or any checked map cell within approximately 0.35
 
 YOLO filters to the `person` class at confidence **0.5**, which helps avoid low-confidence false positives while retaining detections of the two default models in the successful run. This threshold was tested in the default warehouse, **not** optimized on a quantitative precision/recall dataset.
 
-**Duplicate matching (M = 0.6 m):** Restored the assignment's threshold. Each track keeps a bounded history of recent map observations, which can associate an observation within 0.6 m of a recent sighting even when the long-term center has shifted. A track cannot consume two detections from the same image. At least two distinct image observations are necessary to confirm a person. This is still proximity tracking: two very close people can be confused, and large location errors can split one person. **The revised behavior needs simulation testing.**
+**Duplicate matching (M = 0.6 m):** Restored the assignment's threshold. Each track keeps a bounded history of recent map observations, which can associate an observation within 0.6 m of a recent sighting even when the long-term center has shifted. A track cannot consume two detections from the same image. At least three distinct image observations are required by default to confirm a person (configurable through `confirmation_observations`, with a minimum of two). This rejects isolated and brief two-frame localization artifacts, but can also miss a real person visible for fewer than three detections. This is still proximity tracking: two very close people can be confused, and large location errors can split one person. **The revised behavior needs simulation testing.**
 
 ### Detection range observations
 
@@ -224,11 +225,23 @@ Search finished. Confirmed people: 2. Navigation failures: 0
 
 Both are inside the assignment's approximate **0.5 m** tolerance relative to the model origins. Note that depth estimates often correspond to a visible body surface rather than the exact model origin.
 
-In that **baseline** run: **18/18 navigation goals**, **36/36 Spin goals**, **return home succeeded**, **2 confirmed tracks**, **0 navigation failures**, and approximately **16 minutes 21 seconds** total. These are **not yet retested results for the MRTP/integrated-node revision**.
+In that **baseline** run: **18/18 navigation goals**, **36/36 Spin goals**, **return home succeeded**, **2 confirmed tracks**, **0 navigation failures**, and approximately **16 minutes 21 seconds** total. The subsequent integrated MRTP run is recorded below.
+
+## Integrated MRTP full-mission validation (before confirmation-policy update)
+
+The 18-waypoint mission took approximately 15 minutes 44 seconds. All 18 `Navigate` and 36 `Spin` actions succeeded using the professor's MRTP `Navigator`; return home also succeeded, with zero navigation failures. No direct Nav2 fallback was needed. The integrated sensor pipeline recovered from an initial startup TF warning and produced these final tracks:
+
+| Reported track | Estimated (x,y), m | Observations | Interpretation |
+| --- | --- | ---: | --- |
+| 1 | (1.29, -0.85) | 94 | Standing person; 0.326 m error |
+| 3 | (1.32, 0.01) | 2 | Likely duplicate or false localization |
+| 4 | (-11.84, 15.15) | 36 | Second person; 0.219 m error |
+
+The suspect track lies about 0.86 m from track 1, outside the assignment's 0.6 m merge radius. The revised confirmation rule would exclude this weak track based on the recorded observation counts without changing the radius or assuming a fixed number of people. This is a retrospective check, not a new simulation result. Confirm the new rule in a live run, including occluded people.
 
 ### Observed failure and cause
 
-During the first integrated MRTP test, the robot navigated to the second person's viewpoint, spun twice, and returned home successfully, but the localizer repeatedly reported unmatched RGB/depth timestamps and confirmed zero people. The likely cause was sensor callback starvation during blocking Navigator polling. The revised localizer runs its mutually exclusive sensor callbacks in a dedicated executor within the same C++ search node, caches up to 120 depth frames, waits briefly for matching depth and image-time TF, and drops unsynchronized observations rather than substituting a latest transform. This fix needs a live rebuild and retest.
+During the first integrated MRTP test, the robot navigated to the second person's viewpoint, spun twice, and returned home successfully, but the localizer repeatedly reported unmatched RGB/depth timestamps and confirmed zero people. The likely cause was sensor callback starvation during blocking Navigator polling. The revised localizer runs its mutually exclusive sensor callbacks in a dedicated executor within the same C++ search node, caches up to 120 depth frames, waits briefly for matching depth and image-time TF, and drops unsynchronized observations rather than substituting a latest transform. The subsequent stationary check and full mission confirmed that the synchronization fix worked after startup.
 
 Before increasing the navigation timeout, the search node canceled a long goal after **120 s** and also timed out returning home. The later integration test measured those same types of trips at **138.0 s** outbound and **133.4 s** returning, and they succeeded with a **600 s** limit. This demonstrates that the original timeout could terminate otherwise feasible routes. Another failure was a duplicate detection around `(0.82,-0.36)` with four observations near the standing person's earlier track: a nearest-neighbor spatial association limitation, addressed in this revision using recent-sighting association while restoring the 0.6 m rule; the change still needs a live retest.
 
@@ -237,8 +250,8 @@ Before increasing the navigation timeout, the search node canceled a long goal a
 These are **not completed by a successful default-world run**:
 
 1. **Unknown-person generalization:** Add several people using Gazebo Fuel models, including one partly hidden by shelving and one in a weakly covered region; measure false positives, misses and localization accuracy. The instructor will grade unknown numbers/positions.
-2. **Retest the assignment-aligned code:** Build, run a short mission, then the full 18-waypoint mission with two confirmed people, no duplicate tracks, successful return, and no unintended extra goals. Test people less than 0.6 m apart.
-3. **MRTP fallback:** Verify that MRTP `Navigator` is used for goals and that the fallback works when its acceptance status races. Report the behavior if asked.
+2. **Retest the confirmation update:** Rebuild and verify that the default full mission reports exactly two people with accurate locations and zero navigation failures. Test weakly visible, occluded, and closely spaced people to quantify the tradeoff of requiring three observations.
+3. **MRTP fallback:** All goals in the integrated full mission succeeded using the professor's `Navigator`; the fallback was not exercised in that run.
 4. **Detector range measurement:** Perform and document the teleop distance/reliability test rather than claiming a 2–4 m anecdotal observation is a measured maximum.
 5. **Step 3 inspection notes:** Record actual RGB and depth encodings, frame IDs, invalid-depth representation, camera intrinsics, TF2 axes, Nav2 action list, and MRTP `Navigator` API methods from the installed simulator/workspace.
 6. **Report and submission:** Produce a **maximum 2-page report** covering step 3, waypoint selection with a screenshot of all markers over the map, model/threshold/measured range, the ground-truth comparison table above, and at least one observed failure with cause. Package the requested **workspace ZIP** and rehearse the lab demonstration.
