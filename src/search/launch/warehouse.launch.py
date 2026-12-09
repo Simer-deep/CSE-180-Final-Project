@@ -9,11 +9,13 @@ def generate_launch_description():
     run_search = LaunchConfiguration('run_search')
     model = LaunchConfiguration('model')
     confidence = LaunchConfiguration('confidence')
+    max_rate = LaunchConfiguration('max_rate')
 
     return LaunchDescription([
         DeclareLaunchArgument('run_search', default_value='false'),
         DeclareLaunchArgument('model', default_value='yolov8n.pt'),
         DeclareLaunchArgument('confidence', default_value='0.5'),
+        DeclareLaunchArgument('max_rate', default_value='4.0'),
 
         Node(
             package='detector',
@@ -26,7 +28,7 @@ def generate_launch_description():
                 'detections_topic': '/person_detections',
                 'model': model,
                 'confidence': confidence,
-                'max_rate': 2.0,
+                'max_rate': max_rate,
                 'show_image': True
             }]
         ),
@@ -34,7 +36,6 @@ def generate_launch_description():
         Node(
             package='search',
             executable='depth_tracker',
-            name='depth_tracker',
             output='screen',
             condition=UnlessCondition(run_search),
             parameters=[{
@@ -51,7 +52,6 @@ def generate_launch_description():
         Node(
             package='search',
             executable='warehouse_route',
-            name='warehouse_route',
             output='screen',
             condition=IfCondition(run_search),
             parameters=[{
