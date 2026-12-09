@@ -5,3 +5,8 @@ __pycache__/
 *.pyc
 .venv/
 .vscode/
+models/
+installed_dependencies.txt
+.installed_dependencies.*
+pilot_world.sdf
+demo_world.sdf
