@@ -115,7 +115,7 @@ int main(int argc, char **argv)
     double min_depth = node->declare_parameter<double>("min_depth", 0.4);
     double max_depth = node->declare_parameter<double>("max_depth", 8.0);
     double depth_tolerance = node->declare_parameter<double>("depth_tolerance", 0.15);
-    double merge_distance = node->declare_parameter<double>("merge_distance", 0.6);
+    double merge_distance = node->declare_parameter<double>("merge_distance", 0.9);
 
     sensor_msgs::msg::CameraInfo::SharedPtr camera_info;
     std::deque<sensor_msgs::msg::Image::SharedPtr> depth_images;
