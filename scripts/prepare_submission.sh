@@ -14,7 +14,6 @@ if [[ ! "$source_model" -ef "$model" ]]; then
     cp -- "$source_model" "$model"
 fi
 
-# Run with the same Python environment used by the detector.
 tmp="$(mktemp "$root/.installed_dependencies.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 
