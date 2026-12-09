@@ -2,7 +2,7 @@
 
 ROS 2 Jazzy project for autonomous warehouse exploration, RGB person detection, RGB-D localization in the map frame, duplicate tracking, visualization, and return-to-start navigation.
 
-**Status:** The default warehouse simulation completed a full 18-waypoint autonomous run with 36 successful half-turns, two confirmed people, and zero navigation failures. This verifies the default-world integration test, **not** all assignment requirements or performance on unseen person placements. See [Remaining assignment checks](#remaining-assignment-checks).
+**Status:** The previous direct-Nav2 implementation passed the full 18-waypoint default-world run (36 successful spins, two people, zero navigation failures). **This revised MRTP/integrated-node version must be rebuilt and retested before merging.** The baseline run does not prove the new code has passed. See [Remaining assignment checks](#remaining-assignment-checks).
 
 ## Packages and architecture
 
@@ -12,18 +12,18 @@ src/
     detector/rgb_detector.py       Python / YOLO RGB person detection
     package.xml, setup.py
   search/
-    src/depth_tracker.cpp         C++ RGB-D / TF2 map localization and person tracks
-    src/warehouse_route.cpp       C++ waypoint traversal, scanning and results
+    src/person_localizer.hpp      Shared C++ RGB-D / TF2 tracking code
+    src/depth_tracker.cpp         Optional standalone localizer for debugging
+    src/warehouse_route.cpp       Integrated C++ search node and MRTP navigation
     launch/warehouse.launch.py    Detector + tracker; optional route
     launch/route.launch.py        Route only
     CMakeLists.txt, package.xml
 ```
 
 - **`rgb_detector` (Python, the only Python processing node):** subscribes to the RGB image, runs pretrained Ultralytics YOLOv8n with COCO class 0 (`person`), and publishes `vision_msgs/msg/Detection2DArray` on `/person_detections`. It copies the RGB image header to the array and individual detections. Optional annotated images appear on `/person_detector/image`.
-- **`depth_tracker` (C++):** subscribes to detections, depth images and `camera_info`; pairs RGB detections with nearby depth images (within 0.15 s); takes a median of valid central bounding-box pixels; projects to a camera-frame point; and transforms it into `map` using TF2 at the RGB image timestamp. Tracks and observation counts publish on `/person_tracks`.
-- **`warehouse_route` (C++):** reads the occupancy map, records the robot's starting map pose, follows predefined waypoints, executes two 180-degree `Spin` actions at each successful stop, receives the confirmed tracks, publishes `/search_markers`, returns to the starting pose, and prints the final person locations and observation counts.
-
-**Important difference from the assignment specification:** the brief describes one C++ `search` node owning the depth subscriptions and using MRTP's `Navigator`. This implementation splits the work across two C++ executables in the `search` package and calls Nav2 `NavigateToPose` and `Spin` action servers directly with `rclcpp_action`. The behavior was integration-tested, but this structural difference should be discussed with the instructor if the exact API/architecture is required.
+- **`warehouse_route` (C++):** owns the detection, depth, and camera-info subscriptions through `PersonLocalizer`. It uses RGB/depth timestamp matching, central-box median depth, camera intrinsics, and timestamped TF2 to maintain map-coordinate tracks on `/person_tracks`. It also traverses waypoints, scans, publishes `/search_markers`, returns home, and prints confirmed results.
+- **MRTP `Navigator`:** normally sends `GoToPose` and `Spin`, then checks `IsTaskComplete` and `GetResult`, with `CancelTask` for timeouts. A direct Nav2 action fallback remains only if the professor's wrapper reports an unaccepted goal during its acceptance/execution state transition. No MRTP source is modified.
+- **`depth_tracker` (optional):** separate C++ diagnostic executable sharing the same localization class. It runs only in detection-only mode, not alongside the integrated search node.
 
 ## ROS interfaces
 
@@ -71,7 +71,7 @@ Z = d
 
 ROS optical-frame conventions are **+x right, +y down, +z forward**, unlike the usual robot base frame (+x forward, +y left, +z up). This is why the camera optical-frame transform is necessary. The TF2 lookup uses the **image's timestamp**, not the current robot pose, so detections remain correctly located while the robot is turning or driving.
 
-The tracker code handles `32FC1` depths in meters and `16UC1` depths in millimeters; it discards non-finite and out-of-range samples and accepts depths between 0.4 m and 8.0 m by default. Supporting both encodings does not prove which one the current Gazebo camera publishes.
+The C++ localizer handles `32FC1` depths in meters and `16UC1` depths in millimeters; it discards non-finite and out-of-range samples and accepts depths between 0.4 m and 8.0 m by default. Supporting both encodings does not prove which one the current Gazebo camera publishes.
 
 ## Search plan and default waypoints
 
@@ -103,7 +103,7 @@ A waypoint is rejected when it or any checked map cell within approximately 0.35
 | Detector | `image_size` | 640 YOLO inference size |
 | Tracker | `depth_tolerance` | 0.15 s |
 | Tracker | `min_depth`, `max_depth` | 0.4 m, 8.0 m |
-| Tracker | `merge_distance` | **0.9 m currently** |
+| Tracker | `merge_distance` | **0.6 m (assignment value)** |
 | Route | `navigation_timeout` | **600 s** |
 | Route | `spin_timeout` | 45 s |
 | Route | `spin_at_waypoints` | `true` |
@@ -112,7 +112,7 @@ A waypoint is rejected when it or any checked map cell within approximately 0.35
 
 YOLO filters to the `person` class at confidence **0.5**, which helps avoid low-confidence false positives while retaining detections of the two default models in the successful run. This threshold was tested in the default warehouse, **not** optimized on a quantitative precision/recall dataset.
 
-**Assignment mismatch to resolve:** the assignment specifies a spatial merge threshold of **M = 0.6 m**. To work around one observed split track approximately 0.68 m from the original, the currently tested code sets `merge_distance = 0.9` m in both the C++ tracker and the launch file. That may incorrectly merge two distinct people less than 0.9 m apart. The current logic uses nearest-neighbor matching with a running-average position and confirms a track after **at least two observations**. It is not an identity-aware multi-target tracker. Before submission, either implement more robust duplicate handling while honoring the prescribed 0.6 m threshold, or get instructor approval for the changed threshold; retest afterward.
+**Duplicate matching (M = 0.6 m):** Restored the assignment's threshold. Each track keeps a bounded history of recent map observations, which can associate an observation within 0.6 m of a recent sighting even when the long-term center has shifted. A track cannot consume two detections from the same image. At least two distinct image observations are necessary to confirm a person. This is still proximity tracking: two very close people can be confused, and large location errors can split one person. **The revised behavior needs simulation testing.**
 
 ### Detection range observations
 
@@ -166,7 +166,7 @@ QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1 ros2 launch gazeboenvs tb4_warehouse
 
 **Do not launch a second Nav2 bringup on top of this:** `tb4_warehouse.launch.py` normally starts Nav2. Two active Nav2 stacks previously caused duplicated nodes and goal failures.
 
-**Terminal 2 — detector + depth tracker, no automatic motion:**
+**Terminal 2 — complete autonomous search (recommended):**
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -175,24 +175,18 @@ source /mnt/c/Users/PC/CSE-180-Final-Project/install/setup.bash
 source ~/robot-venv/bin/activate
 PYTHONPATH="$HOME/robot-venv/lib/python3.12/site-packages:${PYTHONPATH:-}" \
   ros2 launch search warehouse.launch.py \
-  model:=/mnt/d/robot-wheels/yolov8n.pt run_search:=false
+  model:=/mnt/d/robot-wheels/yolov8n.pt run_search:=true
 ```
 
-The `PYTHONPATH` override was part of the tested WSL environment; adjust or omit it if unnecessary on another machine. With online weights resolution, `model:=yolov8n.pt` is an alternative.
+This starts one Python detector plus **one integrated C++ search executable**. It uses MRTP `Navigator`, subscribes to depth and calibration itself, searches the 18 waypoints, performs 360-degree scans, and returns to the pose where the run started.
 
-**Terminal 3 — autonomous search:**
+The Python path and pretrained model location above are specific to the tested WSL machine. Substitute a valid file location on other systems.
 
-```bash
-source /opt/ros/jazzy/setup.bash
-source ~/MRTP/MRTP/install/setup.bash
-source /mnt/c/Users/PC/CSE-180-Final-Project/install/setup.bash
-ros2 run search warehouse_route --ros-args \
-  -p use_sim_time:=true -p navigation_timeout:=600 -p spin_at_waypoints:=true
-```
+**Camera-only debugging:** use the same launch command but set `run_search:=false`. This runs `rgb_detector` and the standalone `depth_tracker` but does not move the robot.
 
-This follows 18 waypoints, spins twice at each successful waypoint, returns to the **pose where this route started** (not necessarily the robot's original Gazebo spawn), and prints the final confirmed tracks. All project nodes use simulation time.
+**Navigation-only debugging:** run `ros2 launch search route.launch.py` when Gazebo/Nav2 are up. It uses integrated C++ tracking but needs a separately running detector to actually find people. Avoid running this and the full project launch at the same time.
 
-**Alternative single project launch:** after starting only the Gazebo/Nav2 terminal, run `ros2 launch search warehouse.launch.py model:=/path/to/yolov8n.pt run_search:=true` from an appropriately sourced/activated WSL terminal. It starts detector, tracker, and route together. **Do not also start Terminal 2 or Terminal 3 in that mode**; it would duplicate project nodes.
+**Important:** Do not launch a standalone `depth_tracker` and an integrated `warehouse_route` concurrently: they both publish `/person_tracks`. To deliberately use an external depth tracker, run the route with `-p integrated_tracking:=false` instead.
 
 **RViz displays:** add `Image` for `/person_detector/image`; add `MarkerArray` for `/person_tracks` and `/search_markers`. Use the `map` fixed frame.
 
@@ -206,9 +200,9 @@ ros2 run search warehouse_route --ros-args -p use_sim_time:=true -p dry_run:=tru
 ros2 run search warehouse_route --ros-args -p use_sim_time:=true -p max_waypoints:=2
 ```
 
-## Verified default-world results
+## Baseline default-world results (before this refactor)
 
-The latest full autonomous run (default warehouse world) started near `(4.89,-0.99)` and ended with:
+The successful full autonomous run on the previous direct-action version started near `(4.89,-0.99)` and ended with:
 
 ```text
 Ready with 18 waypoints
@@ -226,19 +220,19 @@ Search finished. Confirmed people: 2. Navigation failures: 0
 
 Both are inside the assignment's approximate **0.5 m** tolerance relative to the model origins. Note that depth estimates often correspond to a visible body surface rather than the exact model origin.
 
-In that run: **18/18 navigation goals**, **36/36 Spin goals**, **return home succeeded**, **2 confirmed tracks**, **0 navigation failures**, and approximately **16 minutes 21 seconds** total between route startup and the final summary. These are results of one successful default-world run, not a statistical reliability study.
+In that **baseline** run: **18/18 navigation goals**, **36/36 Spin goals**, **return home succeeded**, **2 confirmed tracks**, **0 navigation failures**, and approximately **16 minutes 21 seconds** total. These are **not yet retested results for the MRTP/integrated-node revision**.
 
 ### Observed failure and cause
 
-Before increasing the navigation timeout, the search node canceled a long goal after **120 s** and also timed out returning home. The later integration test measured those same types of trips at **138.0 s** outbound and **133.4 s** returning, and they succeeded with a **600 s** limit. This demonstrates that the original timeout could terminate otherwise feasible routes. Another failure was a duplicate detection around `(0.82,-0.36)` with four observations near the standing person's earlier track: a nearest-neighbor spatial association limitation, currently mitigated by the wider merge radius.
+Before increasing the navigation timeout, the search node canceled a long goal after **120 s** and also timed out returning home. The later integration test measured those same types of trips at **138.0 s** outbound and **133.4 s** returning, and they succeeded with a **600 s** limit. This demonstrates that the original timeout could terminate otherwise feasible routes. Another failure was a duplicate detection around `(0.82,-0.36)` with four observations near the standing person's earlier track: a nearest-neighbor spatial association limitation, addressed in this revision using recent-sighting association while restoring the 0.6 m rule; the change still needs a live retest.
 
 ## Remaining assignment checks
 
 These are **not completed by a successful default-world run**:
 
 1. **Unknown-person generalization:** Add several people using Gazebo Fuel models, including one partly hidden by shelving and one in a weakly covered region; measure false positives, misses and localization accuracy. The instructor will grade unknown numbers/positions.
-2. **Specified merge rule:** The assignment explicitly states **M = 0.6 m**. Current code uses 0.9 m. Restore/validate compliance or obtain permission for the alternative, particularly for nearby separate people.
-3. **Requested code structure:** Verify with the instructor whether the C++ split tracker/search design and direct Nav2 actions are acceptable substitutes for one C++ search node using MRTP `Navigator`.
+2. **Retest the assignment-aligned code:** Build, run a short mission, then the full 18-waypoint mission with two confirmed people, no duplicate tracks, successful return, and no unintended extra goals. Test people less than 0.6 m apart.
+3. **MRTP fallback:** Verify that MRTP `Navigator` is used for goals and that the fallback works when its acceptance status races. Report the behavior if asked.
 4. **Detector range measurement:** Perform and document the teleop distance/reliability test rather than claiming a 2–4 m anecdotal observation is a measured maximum.
 5. **Step 3 inspection notes:** Record actual RGB and depth encodings, frame IDs, invalid-depth representation, camera intrinsics, TF2 axes, Nav2 action list, and MRTP `Navigator` API methods from the installed simulator/workspace.
 6. **Report and submission:** Produce a **maximum 2-page report** covering step 3, waypoint selection with a screenshot of all markers over the map, model/threshold/measured range, the ground-truth comparison table above, and at least one observed failure with cause. Package the requested **workspace ZIP** and rehearse the lab demonstration.
@@ -247,7 +241,7 @@ These are **not completed by a successful default-world run**:
 
 - **Optical vs robot axes:** camera optical x points right, y points down, z points forward; robot base x is forward, y left, z up.
 - **Image-time TF2:** using a transform from a later robot pose can misplace a person observed while the robot is turning.
-- **Two people close together:** proximity-only merging may incorrectly combine them; increasing the threshold worsens that risk. Conversely, a threshold too small can produce duplicate tracks when a single person's estimates vary across viewpoints.
+- **Two people close together:** the 0.6 m proximity rule can incorrectly merge nearby people when observations are ambiguous; simultaneous distinct boxes cannot match the same track in one image, but this does not guarantee stable identity. Conversely, a small threshold can split one person across viewpoints.
 - **What is and is not hardcoded:** the **search waypoints** are predefined; YOLO does not know how many people exist or their coordinates. The default-world positions in this README are only for evaluation, not runtime detection.
 
-The README documents the tested system and outstanding rubric items; it is **not** a substitute for the separate two-page report.
+The README documents the baseline test and outstanding rubric items; it is **not** a substitute for the separate two-page report.
