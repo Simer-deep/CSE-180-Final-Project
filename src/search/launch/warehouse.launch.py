@@ -21,8 +21,8 @@ def generate_launch_description():
         DeclareLaunchArgument('confidence', default_value='0.5'),
         DeclareLaunchArgument('max_rate', default_value='4.0'),
         DeclareLaunchArgument('confirmation_observations', default_value='3'),
-        DeclareLaunchArgument('scan_steps', default_value='6'),
-        DeclareLaunchArgument('scan_pause', default_value='0.75'),
+        DeclareLaunchArgument('scan_steps', default_value='2'),
+        DeclareLaunchArgument('scan_pause', default_value='0.0'),
 
         Node(
             package='detector',
