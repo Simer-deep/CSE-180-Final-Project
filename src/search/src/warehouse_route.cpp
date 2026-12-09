@@ -1,5 +1,7 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <navigation/navigation.hpp>
+#include "person_localizer.hpp"
 #include <geometry_msgs/msg/pose.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav2_msgs/action/navigate_to_pose.hpp>
@@ -95,6 +97,14 @@ int main(int argc, char **argv)
     int spin_timeout = node->declare_parameter<int>("spin_timeout", 45);
     bool dry_run = node->declare_parameter<bool>("dry_run", false);
     bool spin_at_waypoints = node->declare_parameter<bool>("spin_at_waypoints", true);
+    bool integrated_tracking = node->declare_parameter<bool>("integrated_tracking", true);
+
+    // The autonomous search owns the RGB-D, camera-info and detection subscriptions.
+    // For standalone navigation tests, disable integrated tracking if a separate
+    // depth_tracker process is already running.
+    std::unique_ptr<PersonLocalizer> localizer;
+    if (integrated_tracking)
+        localizer = std::make_unique<PersonLocalizer>(node, tf_buffer);
 
     nav_msgs::msg::OccupancyGrid::SharedPtr warehouse_map;
     auto map_sub = node->create_subscription<nav_msgs::msg::OccupancyGrid>(
@@ -419,6 +429,77 @@ int main(int argc, char **argv)
         return false;
     };
 
+
+    // Use the provided MRTP Navigator for goal submission and completion.
+    // Keep the tested direct clients as fallbacks for the Navigator wrapper's
+    // acceptance-status race (a goal may already be executing at response time).
+    auto navigator = std::make_shared<Navigator>();
+    if (navigator->has_parameter("use_sim_time"))
+        navigator->set_parameter(rclcpp::Parameter("use_sim_time", true));
+    else
+        navigator->declare_parameter<bool>("use_sim_time", true);
+    rclcpp::spin_some(navigator);
+
+    auto wait_mrtp = [&](int timeout, const char *name)
+    {
+        auto begun = std::chrono::steady_clock::now();
+        while (rclcpp::ok())
+        {
+            rclcpp::spin_some(node);
+            if (navigator->IsTaskComplete())
+            {
+                auto status = navigator->GetResult();
+                bool succeeded = status == rclcpp_action::ResultCode::SUCCEEDED;
+                RCLCPP_INFO(node->get_logger(),
+                            "%s: %s using MRTP Navigator (result %d, elapsed %.1f s)",
+                            name, succeeded ? "succeeded" : "failed",
+                            static_cast<int>(status),
+                            std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - begun).count());
+                return succeeded;
+            }
+
+            if (std::chrono::steady_clock::now() - begun >
+                std::chrono::seconds(timeout))
+            {
+                RCLCPP_WARN(node->get_logger(),
+                            "%s: MRTP Navigator timed out after %.1f s; canceling",
+                            name, std::chrono::duration<double>(
+                                std::chrono::steady_clock::now() - begun).count());
+                navigator->CancelTask();
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        navigator->CancelTask();
+        return false;
+    };
+
+    auto navigate = [&](const nav2_msgs::action::NavigateToPose::Goal &goal,
+                        int timeout, const char *name)
+    {
+        auto pose = std::make_shared<geometry_msgs::msg::Pose>(goal.pose.pose);
+        if (navigator->GoToPose(pose))
+            return wait_mrtp(timeout, name);
+
+        RCLCPP_WARN(node->get_logger(),
+                    "%s: MRTP Navigator did not report acceptance; retrying via Nav2 action",
+                    name);
+        return run_action(move_client, goal, timeout, name);
+    };
+
+    auto rotate = [&](const nav2_msgs::action::Spin::Goal &goal,
+                      int timeout, const char *name)
+    {
+        if (navigator->Spin(goal.target_yaw))
+            return wait_mrtp(timeout, name);
+
+        RCLCPP_WARN(node->get_logger(),
+                    "%s: MRTP Navigator did not report acceptance; retrying via Nav2 action",
+                    name);
+        return run_action(spin_client, goal, timeout, name);
+    };
+
     double last_x = home.position.x;
     double last_y = home.position.y;
     int failed = 0;
@@ -440,7 +521,7 @@ int main(int argc, char **argv)
         RCLCPP_INFO(node->get_logger(), "Waypoint %zu/%zu: (%.2f, %.2f)",
                     i + 1, waypoints.size(), x, y);
 
-        if (!run_action(move_client, goal, navigation_timeout, "Navigate"))
+        if (!navigate(goal, navigation_timeout, "Navigate"))
         {
             RCLCPP_WARN(node->get_logger(), "Could not reach waypoint %zu", i + 1);
             ++failed;
@@ -458,7 +539,7 @@ int main(int argc, char **argv)
             {
                 nav2_msgs::action::Spin::Goal spin_goal;
                 spin_goal.target_yaw = 3.14159;
-                if (!run_action(spin_client, spin_goal, spin_timeout, "Spin"))
+                if (!rotate(spin_goal, spin_timeout, "Spin"))
                 {
                     RCLCPP_WARN(node->get_logger(),
                                 "Rotation failed at waypoint %zu", i + 1);
@@ -476,7 +557,7 @@ int main(int argc, char **argv)
         goal.pose.header.frame_id = "map";
         goal.pose.header.stamp = node->now();
         goal.pose.pose = home;
-        if (!run_action(move_client, goal, navigation_timeout, "Return home"))
+        if (!navigate(goal, navigation_timeout, "Return home"))
         {
             RCLCPP_ERROR(node->get_logger(), "Could not return to the starting position");
             ++failed;
