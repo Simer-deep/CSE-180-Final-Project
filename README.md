@@ -38,7 +38,7 @@ ros2 launch gazeboenvs tb4_warehouse.launch.py world:="$PWD/demo_world.sdf" use_
 
 Changing worlds does not require rebuilding. Stop the old simulator before launching a different world.
 
-In a second terminal, source ROS, MRTP (if separate) and the project workspace. Activate the detector's Python environment if one is used. From the project workspace run:
+In a second terminal, source ROS, MRTP (if separate) and the project workspace. Activate the detector's Python environment if one is used. On WSL, if ROS uses the system Python executable, also run `export PYTHONPATH="$VIRTUAL_ENV/lib/python3.12/site-packages:${PYTHONPATH:-}"` after activating the environment. From the project workspace run:
 
 ```bash
 ros2 launch search warehouse.launch.py model:="$PWD/models/yolov8n.pt" run_search:=true
@@ -86,6 +86,6 @@ From the project workspace, with the detector environment active, run:
 bash scripts/prepare_submission.sh /absolute/path/to/yolov8n.pt
 ```
 
-This copies the weights to `models/yolov8n.pt` and records Python and apt packages in `installed_dependencies.txt`. Include both files, `dependencies.txt`, your workspace source, and the separate report in the submission ZIP. Do not submit a Docker image.
+This copies the weights to `models/yolov8n.pt` and records Python and apt packages in `installed_dependencies.txt`. Include both files, `dependencies.txt`, your workspace source, and the separate report in the submission ZIP. Upload the ZIP to Canvas before the demo (at least one day ahead if possible). Do not submit a Docker image.
 
 Build and test the practice world before the demo. Bring the laptop with the code already built and arrive at least 10 minutes before your slot.
